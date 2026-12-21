@@ -110,6 +110,33 @@ pings, the conversion `top=` field), ignoring the sanitised `page_location`
    the Ads tag not to run automatic in-page events. Testing confirmed all
    privacy checks pass with these keys removed; they are not relied on.
 
+### User experience impact of the navigation pin
+
+The pin only applies to the single page view in which the Ads destination
+was configured, i.e. at most:
+
+- the **ad landing page view** (advertising consent + `gclid` / `gbraid` /
+  `wbraid` in a clean URL), and
+- the **`/account` page view straight after a Stripe purchase** (advertising
+  consent).
+
+In that page view, clicking an in-app link (navigation bar, footer, in-page
+`<Link>`s) performs a full page load instead of a client-side transition.
+The next page is a normal document without the Ads destination, so the site
+behaves normally from then on. It never applies with tracking switched off,
+advertising declined, or on any other page view.
+
+Checked against the current code:
+
+| Area | Impact |
+| --- | --- |
+| Assessment progress | None. Answers are held in page state and the URL never changes while answering; the assessment's exits (to checkout, to login) were already full page loads. Leaving the assessment via a nav link loses in-progress answers with or without the pin. |
+| Form state | None in practice. Public pages have no forms (contact uses `mailto:`); login / signup / password forms are on private pages, where the Ads destination is never configured. |
+| Checkout | None. Checkout already uses plain links and `window.location.href` (to Stripe, to login); the `FOUNDING50` path shows its confirmation without navigating. |
+| `/account` after purchase | Links from that page view (e.g. to the report or Integration Hub) are full page loads: slightly slower, no data lost (session is cookie-based). |
+| Speed / feel | A full load is slower than a client transition and resets scroll to the top; Next.js may briefly render the next page before the reload. Back / forward use the browser cache where possible. |
+| `#anchors` | Unaffected (same-address updates are allowed). |
+
 ### Attribution limitations caused by these safeguards
 
 - **Restricted landing pages.** The click is only stored when the landing
@@ -299,11 +326,40 @@ Still to check:
 
 ## Verifying with Google Tag Assistant (preview first, then production)
 
-On the preview, `NEXT_PUBLIC_GOOGLE_TRACKING=on` must be set for the
-Preview environment. The sanitiser reports page addresses as
-`https://www.archeloop.com/...` even on the preview domain, so preview hits
-appear in GA4 as production traffic; keep preview testing short, or filter
-it with GA4's internal / developer traffic settings.
+### Preview environment (Vercel)
+
+Preview deployments are created for every push to a non-production branch
+and are protected by Vercel Authentication. Preview-only environment
+variables (Vercel → Settings → Environment Variables, environment
+"Preview", ideally scoped to the branch):
+
+| Variable | Preview value |
+| --- | --- |
+| `NEXT_PUBLIC_GOOGLE_TRACKING` | `on` (only when tracking is being tested; unset = off) |
+| `NEXT_PUBLIC_SITE_URL` | the branch's stable preview URL (Stripe success / cancel URLs use it) |
+| `STRIPE_SECRET_KEY` | a **test-mode** key (`sk_test_…`), never the live key |
+| `STRIPE_WEBHOOK_SECRET` | the signing secret of a **test-mode** webhook endpoint, if one exists |
+| Supabase variables | shared with production unless a separate project exists - signing up / in on the preview touches live auth records |
+
+`NEXT_PUBLIC_*` values are inlined at build time: redeploy after changing
+them.
+
+**Preventing contamination of live reporting.** The sanitiser reports page
+addresses as `https://www.archeloop.com/...` even on the preview domain, so
+anything a preview sends to Google looks like production traffic, and a
+test-mode purchase with advertising consent would be sent to Google Ads as
+a real conversion. Until live measurement testing is authorised:
+
+- verify the preview with the automated harness that intercepts and blocks
+  every Google collection request (needs a Vercel *Protection Bypass for
+  Automation* token), not with manual browsing;
+- manual testers should choose **Reject all** on the preview (or block
+  `google-analytics.com`, `googleadservices.com`, `google.com/ccm`,
+  `doubleclick.net` in the browser);
+- optionally add a GA4 internal-traffic rule for testers' IP addresses with
+  the "Internal traffic" data filter active.
+
+### Steps
 
 1. Open <https://tagassistant.google.com>, Add domain, enter the site URL,
    Connect.
