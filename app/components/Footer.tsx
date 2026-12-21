@@ -1,4 +1,5 @@
 import Link from "next/link";
+import CookieSettingsButton from "./CookieSettingsButton";
 
 export default function Footer() {
   return (
@@ -70,6 +71,7 @@ export default function Footer() {
                 {label}
               </Link>
             ))}
+            <CookieSettingsButton />
           </div>
 
           <p className="al-footer-copyright">

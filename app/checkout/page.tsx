@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import PageShell from "../components/PageShell";
 import { supabaseClient } from "../../lib/supabaseClient";
+import { trackBeginCheckout } from "../../lib/analytics";
+import { isKnownProductId } from "../../lib/analyticsPrivacy";
 
 const products = [
   {
@@ -118,6 +120,10 @@ export default function CheckoutPage() {
     }
 
     if (data.url) {
+      if (isKnownProductId(selectedProduct)) {
+        setLoading(true);
+        await trackBeginCheckout(selectedProduct);
+      }
       window.location.href = data.url;
       return;
     }

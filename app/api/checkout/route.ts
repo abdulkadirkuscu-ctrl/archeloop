@@ -108,7 +108,7 @@ export async function POST(req: Request) {
           quantity: 1,
         },
       ],
-      success_url: `${process.env.NEXT_PUBLIC_SITE_URL}/account?checkout=success`,
+      success_url: `${process.env.NEXT_PUBLIC_SITE_URL}/account?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${process.env.NEXT_PUBLIC_SITE_URL}/checkout?checkout=cancelled`,
       metadata: {
         user_id: user.id,

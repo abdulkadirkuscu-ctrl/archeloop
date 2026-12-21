@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react"
 import { questions, assessmentOrder } from "../data/questions"
 import { loops } from "../data/loops"
 import { trackEvent } from "../../lib/trackEvent"
+import { trackAssessmentComplete, trackAssessmentStart } from "../../lib/analytics"
 import { supabaseClient } from "../../lib/supabaseClient"
 import {
   scoreAssessment,
@@ -306,6 +307,7 @@ export default function AssessmentPage() {
   function handleAnswer(value: number) {
     if (currentQuestion === 0 && responses.length === 0) {
       trackEvent("assessment_started")
+      trackAssessmentStart()
     }
 
     const updatedResponses = [...responses]
@@ -316,6 +318,7 @@ export default function AssessmentPage() {
       setCurrentQuestion(currentQuestion + 1)
     } else {
       trackEvent("assessment_completed")
+      trackAssessmentComplete()
       setFinished(true)
     }
   }
