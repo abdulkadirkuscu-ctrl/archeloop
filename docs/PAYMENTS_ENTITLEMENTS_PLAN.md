@@ -313,6 +313,162 @@ lose access; enforcement needs explicit approval.
 - `FOUNDING50` / `FOUNDINGFREE` holders keep access pending your review of
   the read-only audit.
 
+### 6.1 Production database audit results (read-only, run by the owner, 23 Dec)
+
+Aggregates only; nothing was modified. Production is PostgreSQL 17.6.
+
+**Extensions (P1)**: `pg_stat_statements` 1.11, `pgcrypto` 1.3,
+`uuid-ossp` 1.1 (all in `extensions`), `plpgsql` 1.0, `supabase_vault`
+0.3.1. **Triggers (P2)**: no `auth` triggers; 11 Supabase-managed storage
+triggers (13 trigger-event entries) - compare with the preview, do not
+recreate by hand. **Storage (P3)**: no buckets, no storage policies.
+
+**`archeloop_orders` (A1, A2)**: `id` uuid PK default `gen_random_uuid()`;
+`product` text not null; `email`, `access_code` text; `amount_due` numeric
+default `0` (pounds, not pence); `status` text default `founding_access`;
+`created_at` timestamptz default `now()`; `user_id` uuid FK `auth.users(id)`
+`ON DELETE SET NULL`; `stripe_session_id`, `stripe_customer_id`,
+`stripe_subscription_id` text; `paid_at` timestamptz. Indexes: primary key,
+non-unique `user_id`, non-unique `stripe_session_id`. No unique session
+index; no `product` / `status` check constraints.
+
+**Duplicates (A3)**: 0 duplicate session groups. Repeat immediately before
+any approved production migration.
+
+**Historical access (A4, A5)**: 22 rows, all with NULL `stripe_session_id`.
+
+| Status | Product | Code | Rows | Linked | Unlinked |
+| --- | --- | --- | --- | --- | --- |
+| founding_access | bundle | FOUNDING50 | 11 | 1 | 10 |
+| founding_access | bundle | FOUNDINGFREE | 1 | 0 | 1 |
+| founding_access | integration | FOUNDING50 | 3 | 0 | 3 |
+| founding_access | report | FOUNDING50 | 1 | 0 | 1 |
+| private_access | bundle | FOUNDING50 | 5 | 5 (4 users) | 0 |
+| private_access | integration | FOUNDING50 | 1 | 1 | 0 |
+
+Totals: 16 founding, 6 private; 7 linked, 15 unlinked (row counts, not
+distinct customers). From the code history: the June 2026 flow (`2c600ee`)
+inserted `founding_access` rows with an email **typed into the form and
+never verified** and no `user_id`; the later flow required sign-in and
+inserted `private_access` rows with `user_id`. Today's access checks match
+on `user_id`, so the 15 unlinked rows currently give no one access.
+
+**Paid orders (A6)**: 1 paid order, consistent (user, session, product,
+amount present) except a non-standard price: bundle at **£39** vs £29
+today. **Historical pricing explanation, not a verified payment**: the
+bundle was £39 in checkout until commit `708a48f` (13 Jul 2026), which
+plausibly explains the amount. Independent Stripe reconciliation (6.3) is
+outstanding. Its amount, status, ownership and associated access are not
+changed.
+
+All 23 historical rows (22 founding / private access, 1 paid bundle) are
+preserved as they are.
+
+**Size (A7)**: 23 rows, 64 kB (the concurrent index build is trivial).
+
+**Implications for the draft migrations (reviewed against this schema)**:
+
+- `_01`: the partial unique index (`where stripe_session_id is not null`)
+  leaves the 22 historical NULL rows untouched and supported. The existing
+  non-unique session index stays (not dropped). Column names and types in
+  `resolve_payment_review` match A1; amounts are written as pounds
+  (`minor / 100.0`) and compared with `round(amount_due * 100)`. Every new
+  order explicitly sets `status = 'paid'` and the amount, so the legacy
+  defaults are never relied on.
+- `_02`: adds new columns with `add column if not exists`; inserts set
+  every value explicitly. The legacy backfill must skip rows without
+  `user_id` (reported, never linked by email).
+- Comparisons treat the historical £39 order as a valid order: reconciliation
+  compares an order with **its own** Stripe session, never with today's
+  catalogue price.
+
+### 6.2 Legacy defaults and future order validation (design, no SQL executed)
+
+The defaults `status = 'founding_access'` and `amount_due = 0` mean an
+insert that omits them silently creates a free access row. Dropping the
+defaults alone is **not** enough: both columns are nullable, so an
+incomplete insert would then store NULLs instead of failing.
+
+**Every order-writing path (reviewed 23 Dec)**:
+
+| Branch | Path | Writes |
+| --- | --- | --- |
+| `main` (production) | `app/api/stripe-webhook/route.ts` | `status 'paid'`, amount from Stripe |
+| `release/payment-integrity` | `lib/payments/supabaseStore.ts` `insertPaidOrder` | same, all columns explicit |
+| `release/payment-integrity` | `_01` `resolve_payment_review` (grant) | same, all columns explicit |
+| `release/payment-integrity` | `_02` `apply_checkout_payment` (shadow) | same + ledger columns |
+| `feature/google-ads-conversion-tracking` | `app/api/checkout/route.ts` | **pre-hotfix code: inserts `private_access` rows for codes** - must never be merged over main's checkout |
+| any | Supabase dashboard / SQL editor | manual, unconstrained today |
+| docs | `docs/PREVIEW_DATABASE.md` seed step | suggests a £0 `paid` row on the preview - to be replaced by entitlements / test-mode checkout |
+
+No path updates or deletes order rows; the only update is the foreign key's
+`ON DELETE SET NULL` on `user_id`.
+
+**Proposed design (later, separately approved migration)**:
+
+1. **New orders are Stripe payments only.** A `BEFORE INSERT` trigger
+   rejects any new row unless `status = 'paid'` and `user_id`,
+   `stripe_session_id`, `product`, `amount_due > 0` and `paid_at` are all
+   present and `product in ('report', 'bundle', 'integration')`. The legacy
+   statuses (`founding_access`, `private_access`) cannot be inserted any
+   more - complimentary, owner and legacy access are **entitlements**
+   (plan 14.3), never order rows, so no £0 or fake paid orders.
+2. **Historical rows are immutable.** A `BEFORE UPDATE` trigger rejects
+   changes to `status`, `product`, `amount_due`, `stripe_session_id`,
+   `access_code` and `email`, and allows `user_id` to change only to NULL
+   (the account-deletion foreign key action). `DELETE` is refused except by
+   an explicitly approved, audited procedure.
+3. **Defaults removed** (`status`, `amount_due`) so that, together with the
+   insert trigger, an incomplete insert fails rather than storing NULLs.
+4. **Why triggers rather than `NOT VALID` checks**: a `NOT VALID` check is
+   still enforced on every later insert **and update** of every row, so a
+   check strict enough for new rows would also block legitimate updates of
+   historical rows (including the `SET NULL` on account deletion) and could
+   never be validated. Triggers apply the strict rule to inserts only and a
+   preservation rule to updates.
+5. **Existing NULLs**: rows are not changed. Before the migration, a
+   read-only count of NULL `status`, NULL `amount_due` and distinct
+   `product` / `status` values confirms what the update rule must tolerate.
+6. **Application validation**: the insert helper validates the same rules
+   before writing (fail closed with an alert); tests cover each rejected
+   case and the deletion path.
+
+**Retention note**: `ON DELETE SET NULL` keeps an order (and its `email`)
+after account deletion. Keep for financial records, but decide the
+retention period and whether `email` is minimised then (policy plan 7)
+[DECIDE with adviser].
+
+### 6.3 Unlinked legacy records - recovery process (design)
+
+Approved in principle (23 Dec); no entitlement is granted yet. Requirements:
+verified account identity; independent evidence; no automatic email
+matching; atomic single-claim protection per historical order (unique
+`source_ref`); audited approvals **and** refusals; minimum personal data in
+the claim record (account ID, order ID, decision, reason category); no
+change to historical orders; no fake paid orders or advertising
+conversions; no reactivation of `FOUNDING50` / `FOUNDINGFREE`.
+
+For the 15 unlinked rows: no automatic linking, and never on email alone
+(the stored email was unverified). On a customer request:
+
+1. The customer signs in to a verified account.
+2. The owner checks independent evidence (e.g. original correspondence,
+   the date and code used, payment or sign-up records) and records the
+   decision and reason.
+3. Access is granted by an audited, idempotent server function as a
+   `legacy` entitlement whose `source_ref` is the historical order `id`;
+   the historical row itself is not edited. One historical row can be
+   claimed once.
+4. Neither retired code is reactivated; refused claims are logged too.
+
+**Read-only Stripe check of the £39 bundle (owner, dashboard only)**: in the
+**live** Stripe dashboard search the order's `stripe_session_id` and record:
+mode (live/test), payment status, amount and currency charged, line item
+(product name and price), any promotion or discount, date, refunds,
+disputes, and the customer ID (compare with the order's
+`stripe_customer_id`). No change in Stripe or the database; the outcome
+(matches / does not match) is recorded here.
+
 ## 7. Self-service account management
 
 | Feature | Approach |
@@ -450,6 +606,161 @@ repository.
 10. **Isolation check** - make one test-mode purchase on preview; confirm
     the order appears in the **preview** project and that production's
     order count is unchanged (Table Editor, read only).
+
+### 8.2 Preview project verification (owner, read-only, 23 Dec)
+
+`archeloop-preview` (`xnfbujsinkdresbrlete`). Earlier identical results
+came from selecting the wrong project; these are from the real preview.
+
+| | Production | Preview |
+| --- | --- | --- |
+| PostgreSQL | 17.6, aarch64 | 17.12, x86_64 |
+| `supabase_vault` | 0.3.1 | 0.3.2 |
+| `pg_stat_statements` / `pgcrypto` / `plpgsql` / `uuid-ossp` | 1.11 / 1.3 / 1.0 / 1.1 | same |
+| Storage triggers (entries / distinct) | 13 / 11 | 13 / 11 (definitions not yet compared) |
+| Auth triggers | 0 | 0 |
+| Public tables / auth users / buckets / objects | - | 0 / 0 / 0 / 0 |
+
+Neither environment is upgraded or downgraded. The application does not
+use Vault (no references in `main` or the release branch) and the export
+excludes the `vault` schema, so the Vault version difference does not
+affect the transfer.
+
+**Preview default privileges (`pg_default_acl`, `public` schema)**:
+postgres-owned tables give `anon`, `authenticated` and `service_role`
+only `Dxtm` (TRUNCATE, REFERENCES, TRIGGER, MAINTAIN) - the "automatic API
+grants disabled" setting; supabase_admin-owned objects keep full defaults.
+Findings for review (no change made):
+
+- **TRUNCATE is not subject to RLS.** The browser never queries tables
+  (server uses the service role), so `anon` and `authenticated` need **no**
+  table privileges at all; leftover `Dxtm` should be revoked on
+  application tables after import (separate approval).
+- `service_role` gets **no** `SELECT/INSERT/UPDATE/DELETE` by default here,
+  so the app needs explicit, minimal grants on its 7 tables.
+- `pg_default_acl` is not the effective picture: effective rights also come
+  from `PUBLIC` grants, role membership and object ownership; verify with
+  `has_table_privilege` / `has_function_privilege` after import.
+- A dump **with** privileges would replay production's grants (Supabase
+  default: likely full rights for `anon` / `authenticated`) and its
+  `ALTER DEFAULT PRIVILEGES`, which could undo the preview's safer default.
+
+**Event triggers**: seven enabled, including `ensure_rls`
+(`ddl_command_end`; `CREATE TABLE`, `CREATE TABLE AS`, `SELECT INTO`;
+function `public.rls_auto_enable`). Tables created by the import get RLS
+automatically; the dump also enables it explicitly. `public.rls_auto_enable`
+is a preview object in `public`: if the production dump also contains a
+function of that name, the import stops (single transaction) and that
+definition is removed from the import file - the preview's function and
+trigger are never overwritten or disabled.
+
+### 8.3 Schema transfer procedure (prepared, NOT executed; each step needs approval)
+
+Files stay in `C:\Users\abkus\archeloop-schema` (outside the repository and
+OneDrive). Client: PostgreSQL 17.12 in
+`%LOCALAPPDATA%\Programs\PostgreSQLClient\17.12`. Local checks on 23 Dec:
+no `PG*` environment variables, no `pgpass.conf`, no `pg_service.conf`.
+
+**Step 0 - certificates.** Download each project's CA certificate
+(Database Settings -> SSL Configuration) into the folder above as
+`prod-ca.crt` and `preview-ca.crt`. Endpoint: the **session pooler**
+(IPv4; the direct host is IPv6-only); whether it presents a chain that
+verifies against the downloaded certificate is established in step 1. If it
+does not, stop - no fallback to `require`; the alternative is the direct
+endpoint over IPv6, decided separately.
+
+**Common settings** (parameters in the connection string, not the
+environment, so nothing else can supply a password or TLS mode):
+
+```powershell
+$bin = "$env:LOCALAPPDATA\Programs\PostgreSQLClient\17.12"
+$dir = "$env:USERPROFILE\archeloop-schema"
+$noPass = "$dir\no-such-passfile"          # guarantees no password file is read
+function New-ConnString($pgHost, $pgUser, $ca) {
+  "host=$pgHost port=5432 dbname=postgres user=$pgUser sslmode=verify-full sslrootcert=$ca passfile=$noPass connect_timeout=10"
+}
+```
+
+**Step 1 - credential-free TLS check (approval required; one per project).**
+
+```powershell
+Remove-Item Env:PGPASSWORD, Env:PGPASSFILE, Env:PGSERVICE, Env:PGSERVICEFILE -ErrorAction SilentlyContinue
+& "$bin\psql.exe" -w (New-ConnString "<preview pooler host>" "postgres.xnfbujsinkdresbrlete" "$dir\preview-ca.crt") -c "select 1"
+```
+
+Expected: `fe_sendauth: no password supplied` (TLS verified, then no
+password offered). Any certificate or hostname error: stop. This proves
+the TLS chain only - **not** isolation, and it does not authorise export.
+
+**Step 2 - production export, read-only (approval required).** Two
+schema-only dumps: one **with** privileges, for review only; one **without**
+privileges or ownership, for import.
+
+```powershell
+$cs = New-ConnString "<production pooler host>" "postgres.<production-ref>" "$dir\prod-ca.crt"
+$env:PGPASSWORD = Read-Host -MaskInput "PRODUCTION database password"
+try {
+  & "$bin\pg_dump.exe" -d $cs --schema-only --schema=public --no-owner --no-publications --no-subscriptions --file "$dir\prod-schema-review.sql"
+  & "$bin\pg_dump.exe" -d $cs --schema-only --schema=public --no-owner --no-privileges --no-publications --no-subscriptions --file "$dir\prod-schema-import.sql"
+} finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+```
+
+`--schema-only` and `--schema=public` exclude all rows, `auth.users`,
+storage objects and the `vault` schema. The password is read by a masked
+prompt (not stored in history) and removed even on failure.
+
+**Step 3 - review (local, no connection).** Line-number-only scan of both
+files for: `COPY`, `INSERT`, `postgres(ql)?://`, `password`, `secret`,
+`sk_live`, `sk_test`, `whsec_`, `eyJ`, `supabase\.co`, `https?://`,
+`pg_net`, `net\.http`, `dblink`, `lo_import`, `PROGRAM`, email addresses,
+hardcoded UUIDs, `SECURITY DEFINER`, functions without `search_path`,
+`ALTER DEFAULT PRIVILEGES`, `CREATE SCHEMA`, `rls_auto_enable`, and every
+`GRANT`/`REVOKE` (review file). Each hit is inspected locally; findings are
+reported by line type, never by content. Production grants and policies are
+reviewed as findings, not copied on trust.
+
+**Step 4 - minimal grants file (written after step 3, reviewed by owner).**
+`preview-grants.sql`: `SELECT, INSERT, UPDATE, DELETE` (and sequence
+`USAGE, SELECT` if any) on the 7 application tables to `service_role`
+only; revoke the leftover `Dxtm` from `anon` / `authenticated` on those
+tables; `EXECUTE` on application functions to `service_role` only.
+
+**Step 5 - import into the preview (approval required).** The guard aborts
+unless the target has no public tables and no auth users; production has
+both, so it can never pass there.
+
+```sql
+-- import-guard.sql
+select (select count(*) from information_schema.tables where table_schema = 'public') = 0
+   and (select count(*) from auth.users) = 0 as is_empty_preview \gset
+\if :is_empty_preview
+  \i prod-schema-import.sql
+  \i preview-grants.sql
+\else
+  \echo 'ABORT: target is not the empty preview project'
+  \quit
+\endif
+```
+
+```powershell
+$cs = New-ConnString "<preview pooler host>" "postgres.xnfbujsinkdresbrlete" "$dir\preview-ca.crt"
+$env:PGPASSWORD = Read-Host -MaskInput "PREVIEW database password"
+try {
+  Push-Location $dir
+  & "$bin\psql.exe" -d $cs --set ON_ERROR_STOP=1 --single-transaction --file import-guard.sql
+} finally { Pop-Location; Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
+```
+
+**Step 6 - verify (preview SQL editor, read-only).** RLS on every
+application table; policies as reviewed; for each application table
+`has_table_privilege('anon' | 'authenticated', t, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')`
+all false and `service_role` true for the four DML rights; function
+`EXECUTE` limited as intended; Data API with the anon key returns nothing
+for the application tables; storage trigger definitions compared with
+production; then a schema-only dump of the preview compared with
+`prod-schema-import.sql`. Cross-account isolation is tested through the
+app with two synthetic users. Files are deleted after verification.
+
 ## 9. Monitoring and reconciliation
 
 - Daily: compare Stripe (sessions, invoices, subscriptions, refunds,
