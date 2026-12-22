@@ -2,7 +2,10 @@
 
 Status as of 22 Dec 2026. Production runs `main` @ `1bab45b` (deployed
 18 Jul 2026). **Nothing below is merged, deployed or published without the
-owner's explicit approval.**
+owner's explicit approval.** Evidence levels used: *mock-tested* (local
+mocks, synthetic data), *real integration* (isolated preview project +
+Stripe test mode), *production-verified* (checked live after release). No
+item is production-verified yet.
 
 Objective: a **minimum safe commercial launch (MSCL)** of the approved
 commercial model, then controlled improvement. Provider dashboards (Stripe,
@@ -85,19 +88,19 @@ time.
 | Requirement | Status | Evidence | Depends on | Effort | Acceptance | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
 | Test-mode webhook gate | Built (tracking branch `11e9a61`) | 16 unit + 38 route checks | - | done | Test events never write in production | Yes (release) |
-| Idempotent, recoverable webhook; 500 on failure; `payment_status` and delayed payments | Planned | - | Preview DB, migrations | 5-6 | Duplicate / concurrent / crashed events produce exactly one order; DB failure retried | Yes (migration) |
+| Idempotent, recoverable webhook; 500 on failure; `payment_status` and delayed payments; amount / currency / product / user verification | **Built locally, mock-tested** (branch `phase1/payment-integrity`, not committed) | 62 unit + 74 route checks; the old route fails 14 of the new route checks | Preview DB for real integration tests; migration approval for shadow mode | 1-2 more (real-DB tests, fixes) | Duplicate / concurrent / crashed events produce exactly one order; DB failure retried; unpaid / wrong-amount sessions grant nothing | Yes (release; migration) |
 | Live endpoint event subscriptions extended | Not started | - | Webhook rebuild | owner 0.5 h | Endpoint lists the handled events | Yes |
 | One Stripe Customer per user | Planned | - | Migrations | 1 | Every new purchase has a customer | - |
 | Customer Portal (billing, invoices, cancel at period end) | Not started | - | Customer per user | owner 1 h + 1 | Portal opens for the signed-in user only; cancellation ends at period end | Yes (portal settings) |
-| Subscription lifecycle (renewal, failed payment + 7-day grace once, refunds, disputes) | Planned | - | Entitlements | 4-5 | Stripe Test Clock scenarios pass | Yes (enforcement) |
-| Daily reconciliation report | Planned | - | Entitlements | 1-2 | Discrepancy report produced; never auto-revokes | - |
+| Subscription lifecycle (renewal, failed payment + 7-day grace once, refunds, disputes) | **Built in shadow mode, mock-tested** (writes only the new ledger; access unchanged) | Unit tests incl. out-of-order events and grace-once | Migration on preview | 2-3 (Test Clock tests, enforcement later) | Stripe Test Clock scenarios pass | Yes (enforcement) |
+| Daily reconciliation report | Logic built (pure function, synthetic tests); no runner | `lib/payments/reconcile.ts` | Restricted read-only Stripe key | 1 | Discrepancy report produced; never auto-revokes | Yes (key) |
 
 ### 3. Supabase
 
 | Requirement | Status | Evidence | Depends on | Effort | Acceptance | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
 | Separate preview project | Not started | Guide on tracking branch | - | owner 1-2 h | Preview writes land only in the preview project | - |
-| Migrations (event log, entitlements, subscriptions, deliveries, order columns, environment marker, audit log) | Draft SQL | Payments plan Appendix A | Preview project, duplicate audit | 2-3 | Applied to preview; RLS on; functions executable by service role only | **Yes** |
+| Migrations (event log, entitlements, subscriptions, deliveries, order columns, environment marker, audit log) | Phase 1 subset as a draft file (`supabase/migrations_draft/`), **unexecuted**; rest in Appendix A | - | Preview project, duplicate audit | 1-2 | Applied to preview; RLS on; functions executable by service role only | **Yes** |
 | Backups | Unknown plan | - | - | owner | Daily backups confirmed (Pro plan); restore procedure documented | Yes (plan cost) |
 | Private storage bucket for PDFs | Not started | - | - | owner 0.5 h | No public access; signed URLs only | - |
 | Auth settings (confirm email, secure email change, rate limits, redirect URLs) | Partly | Existing templates | - | owner 1 h | Settings match the checklist | - |
@@ -109,6 +112,22 @@ time.
 | Provider chosen, data processing agreement, domain authentication (SPF, DKIM, DMARC) | Not started | - | - | owner 2-3 h | Test emails pass authentication; not in spam | **Yes** (provider = new processor; SDK or HTTP API) |
 | Purchase confirmation on a durable medium (incl. consents given) | Planned | - | Checkout disclosures | 1 | Email received with required content | Yes (wording) |
 | "Report ready" email (no results, account link) | Planned | - | PDF pipeline | 0.5 | No sensitive content; link requires login | Yes (wording) |
+| Interim: Stripe's own payment receipts | Not enabled [CONFIRM] | - | - | owner 0.25 h | Receipt arrives for a test-mode payment | Yes ([LEGAL REVIEW] whether it suffices with the account page until our own confirmation exists) |
+
+**Provider evaluation - Resend** (no account, DNS change or email without
+approval; prices and terms [VERIFY] on the provider's site):
+
+| Criterion | Resend | Notes |
+| --- | --- | --- |
+| Integration | HTTP API callable with `fetch` - **no new package needed** | SDK optional |
+| Supabase auth emails | SMTP credentials usable as Supabase custom SMTP | Replaces Supabase's built-in sender, which is rate limited and not meant for production |
+| Cost | Free tier (about 3,000 / month, daily cap) then about $20 / month | Launch volume fits the free tier |
+| Deliverability | Domain verification with SPF, DKIM, DMARC | Use a sending subdomain (e.g. `send.archeloop.com`) so Google Workspace mail on the root domain is unaffected |
+| Data protection | DPA available; US provider; sending region choice [VERIFY] | New processor: privacy-notice entry and transfer mechanism [CONFIRM - not assumed] |
+| Alternatives | Postmark (transactional focus), Amazon SES (cheapest, more set-up), an EU-based provider (simpler transfers) | Compare DPA / region before choosing |
+
+Recommendation: Resend or Postmark via plain HTTP calls; decide after the
+DPA / transfer review. Emails never contain report results.
 
 ### 5. Authentication and account management
 
@@ -124,7 +143,7 @@ time.
 
 | Requirement | Status | Evidence | Depends on | Effort | Acceptance | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
-| Central entitlements + legacy backfill (insert-only) | Planned | - | Migrations | 3-4 | Shadow report: zero unexplained differences for existing customers | **Yes** (before enforcement) |
+| Central entitlements + legacy backfill (insert-only) | Ledger writes for new payments built (shadow, mock-tested); comparison logic built; backfill not started | `lib/payments/shadow.ts` | Migrations | 2-3 | Shadow report: zero unexplained `would_lose` differences for existing customers | **Yes** (before enforcement) |
 | One report per purchase (checkout carries `report_id`) | Planned | - | Entitlements | 2-3 | Buying one report never unlocks another | Yes ([DECIDE] purchase model) |
 | Pages use `getEntitlements` | Planned | - | Above | 2-3 | All 9 access checks replaced; regression tests pass | Yes (enforcement) |
 
@@ -132,6 +151,7 @@ time.
 
 | Requirement | Status | Evidence | Depends on | Effort | Acceptance | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
+| Proof of concept (print view rendered by local Chrome, synthetic data, no new packages) | Planned (payments plan 4.2.1) | - | - | 3-4 | Measured size / time / legibility for 3-4 loops | - |
 | Print document design | Not started | Browser print audit: unsuitable (hang with cookie banner; invisible headings; unreadable wheel labels) | DESIGN_BIBLE review | 5-7 | Owner signs off sample PDFs for several loops | **Yes** (design) |
 | Generation pipeline (headless Chromium, queue, retries, private storage, version stamp) | Not started | - | Storage bucket, dependency approval | 4-6 | 12 loops render; retries recover; tagged PDF opens offline | **Yes** (dependencies) |
 | Secure downloads | Not started | - | Pipeline | 1 | Cross-user tests: no access to another customer's PDF | - |
@@ -199,9 +219,47 @@ time.
 | Existing-customer communication (legacy access preserved) | Not started | - | Legacy decisions | owner | Sent before switch | **Yes** |
 | Advertising activation | Paused | - | All gates | owner | - | **Yes** |
 
-## 5. MSCL scope
+### 16. Owner, complimentary and promotional access (design only)
 
-**Essential for launch**: workstreams 1-15 rows above, with these
+| Requirement | Status | Evidence | Depends on | Effort | Acceptance | Approval |
+| --- | --- | --- | --- | --- | --- | --- |
+| Owner product access (server-side entitlement for the verified owner user ID; not admin; no RLS bypass) | Designed (payments plan 14.1) | - | Ledger migration, or interim marked £0 legacy row | 0.5-1 | Tests in 14.9 | **Yes** (implementation; production grant) |
+| Admin permission hardening (user-ID allowlist, re-auth, MFA, audit log) | Designed (14.2) | - | Audit log table | 1-1.5 | Non-admins refused; actions logged | Yes |
+| Complimentary grants to existing accounts; revoke | Designed (14.3) | - | Admin hardening | 1-1.5 | No order / revenue / conversion created | **Yes** |
+| Invitations (single-use, expiring, recipient-bound) | Designed (14.3) | - | Email provider | 2-3 | Concurrency and wrong-recipient tests | Yes |
+| Paid promotions via Stripe promotion codes; Stripe Prices | Designed (14.4-14.5) | - | Stripe Prices migration | 2.5-3.5 | Discount verified; conversion = amount paid | **Yes** (live Stripe objects) |
+
+## 5. Two-stage launch
+
+### Stage 1 - controlled launch of the current products (proposal [DECIDE])
+
+Sells what exists today (Report £19, Report + First Month Integration £29)
+with the integrity, privacy and consumer-law basics in place. No PDF
+promise, no promotions, no new commercial model.
+
+| Go / no-go criterion | Evidence required |
+| --- | --- |
+| Hotfix live; `FOUNDING50` refused in production | Production check after deployment |
+| Phase 1 in **legacy mode** released after real integration tests on the isolated preview (paid -> one order; redelivery -> one; unpaid / wrong amount -> none; DB failure -> 500 -> retry) | Preview test log; production smoke test without a live charge unless approved |
+| Live Stripe endpoint subscribed to `checkout.session.async_payment_succeeded` / `_failed` | Stripe dashboard |
+| Consent-first tracking released; Tag Assistant shows default-denied consent | Production check |
+| Terms (incl. withdrawal / refund wording), privacy notice, cookie policy reviewed and published; checkout pre-contract information and digital-content consent live | Legal review sign-off |
+| Monthly Integration subscription **either** compliant with the subscription-contract regime in force from 1 Jan 2027 **or** not offered for new sign-ups until it is | Legal review [LEGAL REVIEW]; approval for any change to what is on sale |
+| Confirmation on a durable medium (Stripe receipts as interim, if legal review accepts) | Test-mode receipt |
+| Support contact and refund runbook; daily check of `[payments-alert]` logs | Runbook; log search saved |
+| No-go if: any test-mode event writes to production, any unexplained order discrepancy, or open legal items on checkout wording | - |
+
+### Stage 2 - minimum safe commercial launch (MSCL) of the new model
+
+Go / no-go: shadow comparison with zero unexplained `would_lose`
+differences; enforcement approved; PDF acceptance (4.2.1) and owner
+sign-off; Stripe Test Clock lifecycle scenarios pass; cross-user security
+tests pass; Customer Portal configured; subscription-regime notices live;
+existing-customer communication sent.
+
+### MSCL scope
+
+**Essential for launch**: workstreams 1-16 rows above, with these
 simplifications: Stripe Customer Portal for billing and cancellation;
 Supabase dashboard for auth administration; lost-email recovery,
 data-export and deletion **executed by documented runbooks** (customer
@@ -214,7 +272,9 @@ admin routes only for delivery problems; alerts by email.
 - Fully automated exceptional account recovery.
 - Fully automated self-service deletion and data export (manual runbooks
   first).
-- Promotional code system (no codes exist after the hotfix).
+- Promotions (Stripe promotion codes) and invitations, unless needed
+  earlier (workstream 16); owner access and direct complimentary grants may
+  come sooner if approved.
 - Inactivity review automation; retention clean-up jobs.
 - Advanced marketing automation; newsletters.
 - Mobile app and App Store / Google Play billing.
@@ -224,24 +284,24 @@ admin routes only for delivery problems; alerts by email.
 
 | Week | Engineering (local / preview) | Owner (dashboards, decisions) | Parallel |
 | --- | --- | --- | --- |
-| 0 | - | Approve and deploy hotfix; run audit SQL | Legal review of policy plan starts |
-| 1-2 | Phase 1: webhook rebuild, event log, entitlements + legacy backfill (shadow), Stripe customer per user | Create preview Supabase project; private bucket; email provider + DNS; confirm plans and backups | Google clean-up; print document design brief |
+| 0 | Phase 1 code done locally (mock-tested) | Approve and deploy hotfix; run audit SQL; create preview Supabase project (payments plan 8.1) | Legal review of policy plan and checkout wording starts |
+| 1 | Phase 1 real integration tests on preview; checkout disclosures (draft wording); PDF proof of concept | Approve Phase 1 legacy-mode release; Stripe endpoint events; Stripe receipts | Google clean-up |
+| 2-3 | **Stage 1 release** (tracking + Phase 1 legacy mode + disclosures) once legal texts are ready; migration on preview, shadow mode there; legacy backfill | Publish reviewed legal texts; subscription-regime decision; email provider + DNS; confirm plans and backups | Advertising decision for Stage 1 |
 | 3-4 | Per-report purchase; subscription lifecycle; Customer Portal; order history; checkout disclosures (draft wording) | Configure Customer Portal; approve dependencies for PDF | Legal review continues |
 | 5-7 | Print document + PDF pipeline + report library + emails | Approve PDF samples | SEO / mobile / accessibility audit |
 | 8 | Privacy request + deletion flow and runbooks; alerts; reconciliation | Approve runbooks and final wording | - |
 | 9-10 | End-to-end testing on preview; fixes; shadow report review | Approve enforcement; approve legal texts | Existing-customer communication |
 | 11 | Release (staged: hotfix and payment integrity already live earlier) | Production approvals; smoke test | Advertising decision |
 
-Total: about **10-11 weeks** to MSCL if decisions, preview project and
-legal review do not block; the largest single item is PDF delivery
-(about 2.5 weeks). Blocking dependencies: preview Supabase project
+Earliest safe Stage 1: about **2-3 weeks**, paced mainly by legal review
+and the preview project, not engineering. MSCL (Stage 2): about **9-10
+weeks** if decisions, preview project and legal review do not block; the
+largest single item is PDF delivery (about 2.5 weeks). Blocking dependencies: preview Supabase project
 (blocks all migrations), dependency approval (blocks PDF pipeline), legal
 review (blocks publishing terms and checkout wording), email provider
 (blocks confirmations).
 
-Option for earlier advertising [DECIDE]: release the tracking branch plus
-payment integrity (Phase 1) and checkout disclosures for the **current**
-products in about 3-4 weeks, then switch to the new model at MSCL.
+The earlier "earlier advertising" option is now Stage 1 (section 5).
 
 ## 7. Estimated monthly operating costs (verify current prices)
 
@@ -265,8 +325,12 @@ payments, test-mode gate), entitlements table with insert-only legacy
 backfill in shadow mode, one Stripe Customer per user, daily
 reconciliation report. It fixes live risks (lost and duplicate orders)
 under every commercial model, and everything else builds on it.
-Code and mock-based tests can start locally now; migrations and database
-tests need the preview Supabase project and approval.
+
+**Status (22 Dec)**: implemented locally and mock-tested on
+`phase1/payment-integrity` (payments plan 3.6), **not committed, merged
+or deployed**. Next: real integration tests on the preview project; the
+migration and shadow mode only after approval. Stripe customer per user is
+not yet built (mapping alerts only).
 
 ## 9. Decisions log
 
@@ -280,6 +344,7 @@ tests need the preview Supabase project and approval.
 | 22 Dec | Bundle duration unchanged pending promise audit |
 | 22 Dec | Commercial model amendment: no mandatory 90-day expiry, reminders or 120-day deletion; standalone PDF; report library; self-service |
 | 22 Dec | Commercial direction approved for planning: 12-month minimum online access, 60-day notice, no lifetime guarantee, reports independent of membership (all subject to legal review) |
+| 22 Dec | Phase 1 payment integrity approved for local implementation with mock tests; owner, complimentary and promotional access approved for design only |
 
 ## 10. Remaining decisions [DECIDE]
 
@@ -291,3 +356,8 @@ tests need the preview Supabase project and approval.
 5. Reference price claims.
 6. Earlier advertising option (section 6).
 7. Email provider; approval of PDF rendering dependencies.
+8. Stage 1 go-ahead and whether the monthly subscription stays on sale
+   from 1 Jan 2027 before the subscription-regime review is complete.
+9. Interim owner access before enforcement (payments plan 14.1).
+10. Promotions at Stage 1 (recommended: none) and the move to Stripe
+    Prices (14.5).

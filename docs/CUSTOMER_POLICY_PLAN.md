@@ -26,6 +26,8 @@ subject to final legal and operational review).
 | Consent, acknowledgement and durable-medium design (section 3.2) | Legal |
 | Subscription-regime compliance for the membership (sections 3, 3.2) | Legal |
 | Terms, privacy notice, checkout and pricing wording (section 9) | Legal |
+| Promotion and complimentary-access terms (section 10) | Legal |
+| Stage 1 sale of the monthly membership from 1 Jan 2027 (section 3) | Legal |
 
 ---
 
@@ -364,3 +366,31 @@ schedule (section 7), inactivity review, lawful basis for report content
 report" (implies indefinite keeping), unsubstantiated "Regular price"
 anchors, any lifetime or permanent-access language. Nothing is changed or
 published now.
+
+## 10. Promotions and complimentary access (policy design) [LEGAL REVIEW]
+
+Design only; no code, promotion or grant exists. Technical design:
+[PAYMENTS_ENTITLEMENTS_PLAN.md](PAYMENTS_ENTITLEMENTS_PLAN.md) section 14.
+
+- **Promotion terms** shown wherever a code is offered: what it applies to,
+  the discount, validity dates, redemption limits, first-purchase-only if
+  so, that it cannot be exchanged for cash, and that statutory rights are
+  unaffected. A discounted purchase is an ordinary purchase: the same
+  consumer rights, cancellation and refund terms apply; a refund returns the
+  amount actually paid.
+- **No misleading urgency or reference prices**: countdowns or "regular
+  price" claims only when true and substantiated (DMCC Act 2024 unfair
+  commercial practices rules).
+- **Complimentary access** (gifts, partners, testers, support goodwill):
+  granted personally with a recorded reason; the recipient is told what is
+  included and for how long (or that it has no set end); it can be
+  withdrawn only on the stated terms, with notice where the terms promise
+  it. Because no price is paid, payment-based rights (refunds) do not
+  apply; any reports created remain the recipient's personal data.
+- **Historical founding-member benefits** (`FOUNDING50`, `FOUNDINGFREE`)
+  are preserved as previously agreed; any change needs an individual
+  decision and notice, never automatic revocation.
+- **Owner access** is internal and not a customer offer; it is excluded
+  from revenue, conversions and customer metrics.
+- Private codes or invitation links are never published; an invitation
+  works only for the named recipient's verified account.
