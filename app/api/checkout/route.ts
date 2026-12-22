@@ -5,7 +5,13 @@ import { createSupabaseServerClient } from "../../../lib/supabaseServerClient";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
-const PRIVATE_ACCESS_CODES = ["FOUNDING50"];
+// Promotional / private access codes are retired: no code is accepted.
+// Existing orders created by earlier codes are untouched and keep their
+// access. A request carrying any code is refused before any Stripe session
+// is created, so a customer who entered a code is never sent to a
+// full-price payment they did not expect.
+const PROMO_CODE_UNAVAILABLE =
+  "This promotional code is no longer available. Please clear the promo code field to continue at the standard price.";
 
 const products = {
   report: {
@@ -31,11 +37,19 @@ export async function POST(req: Request) {
 
     const product = body.product as keyof typeof products;
     const email = body.email || null;
-    const accessCode = (body.accessCode || "").trim().toUpperCase();
+    const accessCode =
+      typeof body.accessCode === "string" ? body.accessCode.trim() : "";
 
     if (!product || !products[product]) {
       return NextResponse.json(
         { error: "Valid product is required." },
+        { status: 400 }
+      );
+    }
+
+    if (accessCode || (body.accessCode != null && typeof body.accessCode !== "string")) {
+      return NextResponse.json(
+        { error: PROMO_CODE_UNAVAILABLE, code: "promo_code_unavailable" },
         { status: 400 }
       );
     }
@@ -65,27 +79,6 @@ export async function POST(req: Request) {
         { error: "Please log in before checkout." },
         { status: 401 }
       );
-    }
-
-    if (PRIVATE_ACCESS_CODES.includes(accessCode)) {
-      const { error } = await supabaseServer.from("archeloop_orders").insert({
-        product,
-        email: user.email || email,
-        access_code: accessCode,
-        amount_due: 0,
-        status: "private_access",
-        user_id: user.id,
-      });
-
-      if (error) {
-        return NextResponse.json({ error: error.message }, { status: 500 });
-      }
-
-      return NextResponse.json({
-        success: true,
-        product,
-        privateAccess: true,
-      });
     }
 
     const selected = products[product];
