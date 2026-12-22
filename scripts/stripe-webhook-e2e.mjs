@@ -33,14 +33,41 @@ const stripe = new Stripe("sk_test_placeholder_not_used_for_network");
 // --- Mock Supabase REST API -------------------------------------------------
 
 const writes = [];
+const orders = []; // rows "stored" by the mock, so duplicate checks can see them
+const failOnce = new Set(); // "METHOD /path" -> next such request gets HTTP 500
 const mock = createServer((req, res) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      let parsed = null;
-      try { parsed = JSON.parse(body); } catch { parsed = body; }
-      writes.push({ method: req.method, path: req.url.split("?")[0], body: parsed });
+    const url = new URL(req.url, MOCK_DB);
+    const key = `${req.method} ${url.pathname}`;
+    if (failOnce.has(key)) {
+      failOnce.delete(key);
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ message: "simulated database failure" }));
+      return;
+    }
+    if (req.method === "GET") {
+      // Order lookup by checkout session (duplicate protection).
+      const eq = url.searchParams.get("stripe_session_id");
+      const rows = url.pathname === "/rest/v1/archeloop_orders" && eq
+        ? orders.filter((o) => `eq.${o.stripe_session_id}` === eq).map((o) => ({ status: o.status }))
+        : [];
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(rows));
+      return;
+    }
+    let parsed = null;
+    try { parsed = JSON.parse(body); } catch { parsed = body; }
+    writes.push({ method: req.method, path: url.pathname, body: parsed });
+    if (url.pathname.startsWith("/rest/v1/rpc/")) {
+      // The draft ledger migration has not been run: functions do not exist.
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ code: "PGRST202", message: "function not found" }));
+      return;
+    }
+    if (url.pathname === "/rest/v1/archeloop_orders" && req.method === "POST") {
+      for (const row of Array.isArray(parsed) ? parsed : [parsed]) orders.push(row);
     }
     res.writeHead(201, { "content-type": "application/json" });
     res.end("[]");
@@ -60,6 +87,7 @@ async function startApp(extraEnv) {
     STRIPE_SECRET_KEY: "sk_test_placeholder",
     VERCEL_ENV: "",
     STRIPE_TEST_ORDERS_SUPABASE_URL: "",
+    PAYMENTS_LEDGER: "",
     ...extraEnv,
   };
   const nextBin = path.join(process.cwd(), "node_modules", "next", "dist", "bin", "next");
@@ -91,10 +119,10 @@ async function stopApp() {
 // --- Events -------------------------------------------------------------
 
 let seq = 0;
-function checkoutEvent({ livemode, objectLivemode = livemode, omitObjectLivemode = false, type = "checkout.session.completed" }) {
+function checkoutEvent({ livemode, objectLivemode = livemode, omitObjectLivemode = false, type = "checkout.session.completed", session = {}, sessionId = null }) {
   seq++;
   const object = {
-    id: `cs_${livemode ? "live" : "test"}_e2e${seq}abcdefghij`,
+    id: sessionId || `cs_${livemode ? "live" : "test"}_e2e${seq}abcdefghij`,
     object: "checkout.session",
     status: "complete",
     payment_status: "paid",
@@ -106,6 +134,7 @@ function checkoutEvent({ livemode, objectLivemode = livemode, omitObjectLivemode
     subscription: null,
     metadata: { user_id: "00000000-0000-4000-8000-000000000000", product: "report" },
     livemode: objectLivemode,
+    ...session,
   };
   if (omitObjectLivemode) delete object.livemode;
   return { id: `evt_e2e_${seq}`, object: "event", type, livemode, data: { object } };
@@ -201,6 +230,52 @@ async function main() {
     const e = { id: "evt_e2e_acct", object: "event", type: "account.updated", livemode: true, data: { object: { id: "acct_e2e", object: "account" } } };
     const r = await send(e);
     check("production live unhandled event without object livemode: HTTP 200, no write", r.status === 200 && r.newWrites.length === 0, JSON.stringify(r));
+  }
+
+  console.log("\n# Production: payment integrity (Phase 1)");
+  {
+    const e = checkoutEvent({ livemode: true });
+    expectOrderWritten("first delivery", await send(e), e);
+    expectNoWrite("same event delivered again (no duplicate order)", await send(e), 200);
+    const again = checkoutEvent({ livemode: true, type: "checkout.session.async_payment_succeeded", sessionId: e.data.object.id });
+    expectNoWrite("different event for an already-recorded session", await send(again), 200);
+  }
+  expectNoWrite("completed but unpaid (delayed payment) grants nothing", await send(checkoutEvent({ livemode: true, session: { payment_status: "unpaid" } })), 200);
+  {
+    const pending = checkoutEvent({ livemode: true, session: { payment_status: "unpaid" } });
+    await send(pending);
+    const ok = checkoutEvent({ livemode: true, type: "checkout.session.async_payment_succeeded", sessionId: pending.data.object.id });
+    expectOrderWritten("delayed payment succeeded", await send(ok), ok);
+    const failedPay = checkoutEvent({ livemode: true, type: "checkout.session.async_payment_failed", session: { payment_status: "unpaid" } });
+    expectNoWrite("delayed payment failed grants nothing", await send(failedPay), 200);
+  }
+  expectNoWrite("no_payment_required refused", await send(checkoutEvent({ livemode: true, session: { payment_status: "no_payment_required", amount_total: 0 } })), 200);
+  expectNoWrite("wrong amount refused", await send(checkoutEvent({ livemode: true, session: { amount_total: 100 } })), 200);
+  expectNoWrite("wrong currency refused", await send(checkoutEvent({ livemode: true, session: { currency: "usd" } })), 200);
+  expectNoWrite("unknown product refused", await send(checkoutEvent({ livemode: true, session: { metadata: { user_id: "00000000-0000-4000-8000-000000000000", product: "lifetime" } } })), 200);
+  expectNoWrite("missing user refused", await send(checkoutEvent({ livemode: true, session: { metadata: { product: "report" } } })), 200);
+  {
+    const e = checkoutEvent({ livemode: true });
+    failOnce.add("POST /rest/v1/archeloop_orders");
+    const r1 = await send(e);
+    check("database failure: HTTP 500 so Stripe retries (was silently 200)", r1.status === 500, `got ${r1.status}`);
+    check("database failure: no analytics row for an unrecorded order", !r1.newWrites.some((w) => w.path === "/rest/v1/archeloop_events"), JSON.stringify(r1.newWrites));
+    expectOrderWritten("retry after database failure", await send(e), e);
+  }
+  {
+    const r = await send(checkoutEvent({ livemode: true, type: "customer.subscription.deleted", session: { object: "subscription", status: "canceled" } }));
+    check("subscription cancellation in legacy mode: HTTP 200, no write (existing access preserved)", r.status === 200 && r.newWrites.length === 0, JSON.stringify(r));
+    const rf = await send(checkoutEvent({ livemode: true, type: "charge.refunded", session: { object: "charge", amount: 1900, amount_refunded: 1900, refunded: true } }));
+    check("refund in legacy mode: HTTP 200, no write (existing access preserved)", rf.status === 200 && rf.newWrites.length === 0, JSON.stringify(rf));
+  }
+
+  console.log("\n# Shadow ledger switched on before the draft migration exists");
+  await startApp({ VERCEL_ENV: "production", PAYMENTS_LEDGER: "shadow" });
+  {
+    const r = await send(checkoutEvent({ livemode: true }));
+    const tableWrites = r.newWrites.filter((w) => !w.path.startsWith("/rest/v1/rpc/"));
+    check("shadow without migration: HTTP 500 (fails loudly, Stripe retries)", r.status === 500, `got ${r.status}`);
+    check("shadow without migration: no table write", tableWrites.length === 0, JSON.stringify(tableWrites));
   }
 
   console.log("\n# Production with the opt-in variable set by mistake");

@@ -66,7 +66,20 @@ export function testOrdersEnabled(env: WebhookModeEnv): boolean {
 // Event types whose handler writes to the database. For these, the object's
 // own livemode flag is required as well as the event's. Add any new
 // order / membership / entitlement handler here.
-export const WRITING_EVENT_TYPES = new Set(["checkout.session.completed"]);
+// Must list every type lib/payments/processor.ts acts on.
+export const WRITING_EVENT_TYPES = new Set([
+  "checkout.session.completed",
+  "checkout.session.async_payment_succeeded",
+  "checkout.session.async_payment_failed",
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+  "invoice.paid",
+  "invoice.payment_failed",
+  "charge.refunded",
+  "charge.dispute.created",
+  "charge.dispute.closed",
+]);
 
 /**
  * Reads livemode from the (signed) event and from the object it carries.

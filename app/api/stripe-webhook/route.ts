@@ -5,6 +5,9 @@ import {
   decideWebhookEvent,
   webhookModeEnvFromProcess,
 } from "../../../lib/stripeWebhookMode";
+import { ledgerModeFromProcess, processStripeEvent } from "../../../lib/payments/processor";
+import { supabaseLedgerStore, supabaseLegacyStore } from "../../../lib/payments/supabaseStore";
+import { consoleLog } from "../../../lib/payments/store";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
@@ -43,31 +46,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ received: true, ignored: mode.reason });
   }
 
-  if (event.type === "checkout.session.completed") {
-    const session = event.data.object as Stripe.Checkout.Session;
+  // Payment verification, de-duplication and (in shadow mode only) the new
+  // entitlement ledger: see lib/payments/processor.ts. Access checks still
+  // read archeloop_orders exactly as before.
+  const shadow = ledgerModeFromProcess() === "shadow";
+  const result = await processStripeEvent(event, {
+    legacy: supabaseLegacyStore(supabaseServer),
+    ledger: shadow ? supabaseLedgerStore(supabaseServer) : null,
+    stripe: shadow
+      ? { retrieveSubscription: (id) => stripe.subscriptions.retrieve(id) }
+      : null,
+    now: () => new Date(),
+    log: consoleLog,
+  });
 
-    const userId = session.metadata?.user_id || null;
-    const product = session.metadata?.product || null;
-
-    await supabaseServer.from("archeloop_orders").insert({
-      user_id: userId,
-      product,
-      email: session.customer_email || null,
-      amount_due: session.amount_total ? session.amount_total / 100 : null,
-      status: "paid",
-      stripe_session_id: session.id,
-      stripe_customer_id:
-        typeof session.customer === "string" ? session.customer : null,
-      stripe_subscription_id:
-        typeof session.subscription === "string" ? session.subscription : null,
-      paid_at: new Date().toISOString(),
-    });
-
-    await supabaseServer.from("archeloop_events").insert({
-      event_name: "stripe_checkout_completed",
-      event_value: product,
-    });
-  }
-
-  return NextResponse.json({ received: true });
+  return NextResponse.json(result.body, { status: result.status });
 }

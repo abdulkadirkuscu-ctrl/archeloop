@@ -98,18 +98,27 @@ orders that grant access. The Stripe one is now gated:
   What a processed event writes is unchanged. Ignored events return 200 so
   Stripe does not retry them; rejected ones return 400 and appear as failed
   deliveries in the Stripe dashboard. Ignored / rejected events are logged
-  with the event type and ID only. The webhook currently handles only
-  `checkout.session.completed`; renewals, refunds and cancellations are not
-  handled (pre-existing, unchanged) - any future handler inherits the gate.
+  with the event type and ID only. Events that pass the gate go to
+  `lib/payments/processor.ts` (Phase 1 payment integrity, branch
+  `phase1/payment-integrity`, **not deployed**): a checkout only creates
+  an order when the session is complete and paid at the catalogue price,
+  currency and mode for a known user; a redelivered event or session never
+  creates a second order; a database error returns 500 so Stripe retries.
+  Renewal, cancellation, refund and dispute events change nothing in the
+  default mode (existing access is preserved); with `PAYMENTS_LEDGER=shadow`
+  they update the new entitlement ledger, which nothing reads for access
+  yet. Every type the processor acts on is listed in `WRITING_EVENT_TYPES`.
 
-- `app/api/checkout/route.ts` inserts a `private_access` order for the
-  `FOUNDING50` code without Stripe. **Not gated** (existing business
-  behaviour; changing it needs approval). A preview that shares the
-  production database therefore still creates **real production
-  entitlements** if `FOUNDING50` is used there - and so do sign-ups,
-  reports, activations and feedback, which are ordinary production writes.
-  Do not use `FOUNDING50` (or log in at all) on a preview that shares the
-  production database. See also "Pre-existing technical debt".
+- `app/api/checkout/route.ts` on this branch still inserts a
+  `private_access` order for the `FOUNDING50` code without Stripe.
+  **A fix is prepared, not deployed:** PR #1 (`hotfix/retire-founding50`)
+  refuses every promotional code before any order or Stripe session is
+  created. Until it is merged and deployed, the code works in production
+  and on any preview that shares the production database, creating **real
+  production entitlements** - as do sign-ups, reports, activations and
+  feedback, which are ordinary production writes. Do not use it (or log in
+  at all) on a preview that shares the production database. See also
+  "Pre-existing technical debt".
 
 Tests: `node --experimental-strip-types lib/stripeWebhookMode.test.ts`
 (decision rules) and `scripts/stripe-webhook-e2e.mjs` (signed events sent to
@@ -586,6 +595,7 @@ shown):
 | `STRIPE_SECRET_KEY` | checkout, purchase verification | live key | **test-mode** key, separate Preview entry |
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook | live endpoint secret | unset, or the test endpoint's secret once the preview has its own database |
 | `STRIPE_TEST_ORDERS_SUPABASE_URL` | webhook test-mode safeguard | **never set** (ignored in production anyway) | unset, or the preview project's Supabase URL (opt-in for isolated test orders) |
+| `PAYMENTS_LEDGER` | webhook: new entitlement ledger | **unset** (legacy) until the ledger migration is approved and run | unset, or `shadow` only on a preview with its own database **after** the draft migration has been run there |
 | `VERCEL_ENV` | webhook test-mode safeguard | set by Vercel (`production`) | set by Vercel (`preview`) |
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | auth, data | production project | a separate preview project (recommended) |
 | `SUPABASE_SERVICE_ROLE_KEY` | server-side database writes | production project | a separate preview project's key (a production service-role key on a preview bypasses row-level security on live data) |
@@ -888,14 +898,18 @@ changed** - each needs a business decision):
   (`app/api/checkout/route.ts`). Any logged-in user who knows it can create
   a free `private_access` order for any product, including the Integration
   subscription, with no usage limit, expiry or per-user check, in production
-  as on any preview.
+  as on any preview. *Status: fix prepared in PR #1, not merged or deployed;
+  production is still affected until it is.*
 - **Subscriptions are never revoked.** The webhook records a `paid` order on
   the first `checkout.session.completed` only. Cancellation, failed renewal
   and refunds are not handled, so Integration access continues after a
-  subscription ends or a payment is refunded.
+  subscription ends or a payment is refunded. *Status: handled in shadow
+  mode on `phase1/payment-integrity` (not deployed); enforcement needs a
+  separate approval after the migration is reviewed.*
 - **No idempotency.** A Stripe retry of the same event inserts a second
   identical order row (access is unaffected; reporting may double-count
-  orders).
+  orders). *Status: fixed on `phase1/payment-integrity` (not deployed);
+  mock-tested only.*
 - **The checkout route will create live charges on any deployment holding a
   live `STRIPE_SECRET_KEY`.** Keep the Preview key test-mode.
 - The repository has **no database migrations**: the schema, row-level
