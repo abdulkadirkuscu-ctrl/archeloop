@@ -10,6 +10,7 @@
 // Google scripts are only loaded after the relevant consent (Consent Mode v2
 // "basic" implementation, see app/components/GoogleTag.tsx).
 
+import { isProductionHost } from "./analyticsPrivacy";
 import { onConsentChanged } from "./conversionStore";
 
 export const GA_MEASUREMENT_ID = "G-D3WC89FT4W";
@@ -23,6 +24,51 @@ export const GOOGLE_ADS_ID = "AW-18648675457";
  * redeploy.
  */
 export const GOOGLE_TRACKING_ENABLED = process.env.NEXT_PUBLIC_GOOGLE_TRACKING === "on";
+
+/**
+ * Opt-in flag for the automated test harness (scripts/tracking-e2e.mjs),
+ * which intercepts and blocks every Google request. Honoured ONLY on a
+ * local machine (localhost / 127.0.0.1); ignored on every deployed host,
+ * production and previews alike. Never set by the site itself.
+ */
+export const MEASUREMENT_HARNESS_KEY = "archeloop-measurement-harness";
+
+/**
+ * In harness mode the page must also prove, on every load, that the harness
+ * is actively intercepting requests: it fetches this URL, which only the
+ * harness answers. `.invalid` is a reserved TLD that never resolves, so
+ * without the harness the request fails locally and contacts no one, and
+ * measurement stays blocked (e.g. an orphaned test tab after the harness
+ * exits).
+ */
+export const HARNESS_PROBE_URL = "https://archeloop-harness.invalid/probe";
+export const HARNESS_PROBE_ANSWER = "intercepted";
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1"]);
+
+export type MeasurementMode = "live" | "harness" | "blocked";
+
+/**
+ * Where Google measurement may run (in addition to GOOGLE_TRACKING_ENABLED):
+ * - "live":    exact production hosts only (www.archeloop.com, archeloop.com);
+ * - "harness": localhost / 127.0.0.1 with the harness opt-in flag (local
+ *              testing; requests intercepted by the harness);
+ * - "blocked": every other host - Vercel previews, *.vercel.app aliases,
+ *              any other domain - with no override. The banner still works;
+ *              no Google script is loaded and nothing is sent.
+ */
+export function measurementMode(): MeasurementMode {
+  if (typeof window === "undefined" || !GOOGLE_TRACKING_ENABLED) return "blocked";
+  const host = window.location.hostname;
+  if (isProductionHost(host)) return "live";
+  if (!LOCAL_HOSTS.has(host)) return "blocked";
+  try {
+    if (window.localStorage.getItem(MEASUREMENT_HARNESS_KEY) === "intercepted") return "harness";
+  } catch {
+    // storage unavailable
+  }
+  return "blocked";
+}
 
 const STORAGE_KEY = "archeloop-consent-v2";
 const LEGACY_STORAGE_KEY = "archeloop-cookie-consent";

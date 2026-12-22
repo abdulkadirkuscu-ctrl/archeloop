@@ -15,6 +15,15 @@
 export const SITE_ORIGIN = "https://www.archeloop.com";
 export const GENERIC_PAGE_TITLE = "ArcheLoop";
 
+// The only hosts allowed to send measurement to the live Google
+// destinations. Everything else (Vercel previews, *.vercel.app aliases of
+// production deployments, localhost) is blocked by default.
+const PRODUCTION_HOSTS = new Set(["www.archeloop.com", "archeloop.com"]);
+
+export function isProductionHost(hostname: string): boolean {
+  return PRODUCTION_HOSTS.has(hostname.toLowerCase());
+}
+
 // Query parameters kept in page_location, each with a strict value pattern.
 // Everything else (session_id, loop, token_hash, redirectTo, utm_term,
 // utm_content, ...) is removed.

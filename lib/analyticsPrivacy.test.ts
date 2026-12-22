@@ -12,6 +12,7 @@ import {
   isRawUrlSafe,
   isReferrerRawSafe,
   isPrivatePath,
+  isProductionHost,
   sanitizePageLocation,
   sanitizePageTitle,
   sanitizeReferrer,
@@ -283,6 +284,23 @@ check("isReferrerRawSafe", () => {
   assert.equal(isReferrerRawSafe(`${O}/report/6f1c2b9e`, O), false);
   assert.equal(isReferrerRawSafe(`${O}/report-preview?loop=Control`, O), false);
   assert.equal(isReferrerRawSafe("garbage", O), false);
+});
+
+check("only the production hosts may send live measurement", () => {
+  assert.equal(isProductionHost("www.archeloop.com"), true);
+  assert.equal(isProductionHost("archeloop.com"), true);
+  assert.equal(isProductionHost("WWW.ARCHELOOP.COM"), true);
+  for (const h of [
+    "archeloop-3xcg1e2lr-abdulkadirkuscu-ctrls-projects.vercel.app",
+    "archeloop.vercel.app",
+    "localhost",
+    "127.0.0.1",
+    "www.archeloop.com.evil.example",
+    "staging.archeloop.com",
+    "",
+  ]) {
+    assert.equal(isProductionHost(h), false, h);
+  }
 });
 
 check("hasAdClickId", () => {

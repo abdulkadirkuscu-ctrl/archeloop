@@ -66,6 +66,7 @@ export async function POST(req: Request) {
       currency: session.currency,
       created: session.created,
       metadata: session.metadata,
+      livemode: session.livemode,
     },
     user.id,
     Math.floor(Date.now() / 1000)

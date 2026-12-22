@@ -24,6 +24,7 @@ function session(overrides: Partial<CheckoutSessionFields> = {}): CheckoutSessio
     currency: "gbp",
     created: NOW - 60,
     metadata: { user_id: USER, product: "report" },
+    livemode: true,
     ...overrides,
   };
 }
@@ -100,6 +101,26 @@ check("unpaid / open / expired Stripe sessions are rejected", () => {
     const d = evaluateCheckoutSession(s, USER, NOW);
     assert.ok(!d.ok && d.status === 409, JSON.stringify(s));
   }
+});
+
+check("Stripe test-mode sessions are rejected even when fully paid", () => {
+  for (const s of [
+    session({ livemode: false }),
+    session({ livemode: false, mode: "subscription", amount_total: 1500, metadata: { user_id: USER, product: "integration" } }),
+    // a missing / non-boolean flag is treated as not live (fail closed)
+    session({ livemode: undefined as unknown as boolean }),
+    session({ livemode: "true" as unknown as boolean }),
+  ]) {
+    const d = evaluateCheckoutSession(s, USER, NOW);
+    assert.deepEqual(d, { ok: false, status: 422, reason: "test_mode" });
+  }
+});
+
+check("test-mode check does not reveal another user's session", () => {
+  // ownership is checked first, so a test-mode session of another user is
+  // still reported as not found
+  const d = evaluateCheckoutSession(session({ livemode: false }), "someone-else", NOW);
+  assert.deepEqual(d, { ok: false, status: 404, reason: "not_found" });
 });
 
 check("zero, negative, missing or fractional amounts are rejected", () => {

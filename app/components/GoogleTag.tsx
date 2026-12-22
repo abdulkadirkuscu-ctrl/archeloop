@@ -3,6 +3,8 @@
 // Google tag (gtag.js) for GA4 + Google Ads, Consent Mode v2 "basic":
 // - Website-level kill switch: nothing runs unless the build has
 //   NEXT_PUBLIC_GOOGLE_TRACKING=on (lib/consent.ts).
+// - Host safeguard: live measurement only on www.archeloop.com /
+//   archeloop.com; blocked on previews and any other host.
 // - Consent defaults (all denied) are set in app/layout.tsx before anything.
 // - gtag.js is only requested after the visitor grants analytics or
 //   advertising consent, and only consented destinations are configured.
@@ -24,9 +26,13 @@ import {
   GA_MEASUREMENT_ID,
   GOOGLE_ADS_ID,
   GOOGLE_TRACKING_ENABLED,
+  HARNESS_PROBE_ANSWER,
+  HARNESS_PROBE_URL,
   getServerConsent,
   gtag,
+  measurementMode,
   readConsent,
+  type MeasurementMode,
   removeGoogleCookies,
   subscribeConsent,
   toConsentMode,
@@ -61,6 +67,9 @@ const PRIVACY_CONFIG = {
   allow_google_signals: false,
   allow_ad_personalization_signals: false,
 };
+
+// GA4 config when running under the intercepting test harness.
+const GA_HARNESS_CONFIG = { ...PRIVACY_CONFIG, traffic_type: "internal" };
 
 // Google Ads destination only. Asks the Ads tag not to run its automatic
 // in-page events (history changes, scrolls, clicks, downloads, forms,
@@ -154,11 +163,53 @@ function installAdsNavigationPin() {
   );
 }
 
-export default function GoogleTag() {
-  return GOOGLE_TRACKING_ENABLED ? <GoogleTagEnabled /> : <GoogleTagDisabled />;
+function subscribeNothing() {
+  return () => {};
 }
 
-/** Tracking switched off: make sure no Google cookies are left behind. */
+export default function GoogleTag() {
+  return GOOGLE_TRACKING_ENABLED ? <GoogleTagForHost /> : <GoogleTagDisabled />;
+}
+
+/**
+ * Host safeguard: live measurement only on the production hosts. Anywhere
+ * else nothing is loaded or sent unless the intercepting test harness has
+ * opted in (see measurementMode in lib/consent.ts).
+ */
+function GoogleTagForHost() {
+  const mode = useSyncExternalStore(subscribeNothing, measurementMode, () => "blocked" as MeasurementMode);
+  const [probe, setProbe] = useState<"pending" | "confirmed" | "failed">("pending");
+
+  useEffect(() => {
+    if (mode !== "harness") return;
+    let active = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3000);
+    fetch(HARNESS_PROBE_URL, { cache: "no-store", signal: controller.signal })
+      .then((res) => (res.ok ? res.text() : ""))
+      .then((text) => {
+        if (active) setProbe(text === HARNESS_PROBE_ANSWER ? "confirmed" : "failed");
+      })
+      .catch(() => {
+        // No intercepting harness: stay blocked.
+        if (active) setProbe("failed");
+      })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [mode]);
+
+  if (mode === "live") return <GoogleTagEnabled mode="live" />;
+  if (mode === "harness") {
+    if (probe === "confirmed") return <GoogleTagEnabled mode="harness" />;
+    if (probe === "pending") return null; // nothing loaded or sent while checking
+  }
+  return <GoogleTagDisabled />;
+}
+
+/** Tracking switched off or blocked: no Google cookies are left behind. */
 function GoogleTagDisabled() {
   useEffect(() => {
     removeGoogleCookies({ analytics: false, ads: false });
@@ -166,7 +217,10 @@ function GoogleTagDisabled() {
   return null;
 }
 
-function GoogleTagEnabled() {
+function GoogleTagEnabled({ mode }: { mode: Exclude<MeasurementMode, "blocked"> }) {
+  // Harness traffic (non-production host, requests intercepted) is also
+  // marked as internal so it could never be mistaken for real visitors.
+  const gaConfig = mode === "harness" ? GA_HARNESS_CONFIG : PRIVACY_CONFIG;
   const consent = useSyncExternalStore(subscribeConsent, readConsent, getServerConsent);
   const pathname = usePathname();
 
@@ -214,7 +268,7 @@ function GoogleTagEnabled() {
     const pageFields = applyPageFields(window.location.pathname);
 
     if (consent.analytics && !configured.analytics) {
-      gtag("config", GA_MEASUREMENT_ID, { ...PRIVACY_CONFIG, ...pageFields });
+      gtag("config", GA_MEASUREMENT_ID, { ...gaConfig, ...pageFields });
       configured.analytics = true;
       markDestinationConfigured("analytics");
     }
@@ -224,7 +278,7 @@ function GoogleTagEnabled() {
     if (consent.ads && hasAdClickId(window.location.search) && isAdsContextSafe()) {
       configureAds(pageFields);
     }
-  }, [consent]);
+  }, [consent, gaConfig]);
 
   /**
    * The Google Ads tag reports the raw page URL and its own record of the

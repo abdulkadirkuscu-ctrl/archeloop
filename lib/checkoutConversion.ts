@@ -37,6 +37,8 @@ export type CheckoutSessionFields = {
   currency: string | null;
   created: number;
   metadata: Record<string, string> | null;
+  /** Stripe's own flag: true only for live-mode (real money) objects. */
+  livemode: boolean;
 };
 
 export type ConversionPayload = {
@@ -68,6 +70,13 @@ export function evaluateCheckoutSession(
 
   if (session.status !== "complete" || session.payment_status !== "paid") {
     return { ok: false, status: 409, reason: "not_paid" };
+  }
+
+  // Stripe test-mode purchases (test keys, test cards) are never real
+  // revenue and must never reach live GA4 / Google Ads reporting. Uses
+  // Stripe's own livemode flag, not the deployment environment's name.
+  if (session.livemode !== true) {
+    return { ok: false, status: 422, reason: "test_mode" };
   }
 
   const product = session.metadata?.product;
