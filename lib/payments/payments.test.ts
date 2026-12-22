@@ -165,6 +165,14 @@ async function main() {
     const g2 = decideIntegrationAccess(sub("s", "past_due", PE + 60 * DAY), ok, t2);
     assert.equal(g2.status, "grace");
   });
+  await test("lifecycle: an unpaid subscription rolling into its next period gets no new grace", () => {
+    const g1 = decideIntegrationAccess(sub("s", "past_due", PE), null, T0);
+    const nextPeriod = decideIntegrationAccess(sub("s", "past_due", PE + 30 * DAY), g1, new Date(PE + DAY));
+    assert.equal(nextPeriod.status, "expired");
+    assert.equal(nextPeriod.graceUntil, g1.graceUntil);
+    const third = decideIntegrationAccess(sub("s", "past_due", PE + 60 * DAY), nextPeriod, new Date(PE + 31 * DAY));
+    assert.equal(third.status, "expired");
+  });
   for (const status of ["canceled", "unpaid", "incomplete", "incomplete_expired", "paused", "weird"]) {
     await test(`lifecycle: ${status} subscription has no access`, () => {
       assert.equal(decideIntegrationAccess(sub("s", status, PE), null, T0).status, "expired");
@@ -429,6 +437,23 @@ async function main() {
     h.subs.set("sub_d", sub("sub_d", "active", PE));
     await processStripeEvent(event("invoice.paid", { id: "in", subscription: "sub_d" }), h.deps);
     assert.equal(h.db.entitlements[0].status, "suspended");
+  });
+  await test("shadow: a won dispute never re-activates a refunded purchase", async () => {
+    const h = harness("shadow");
+    const s = session();
+    await processStripeEvent(event("checkout.session.completed", s), h.deps);
+    await processStripeEvent(event("charge.refunded", { id: "ch", amount: 1900, amount_refunded: 1900, refunded: true, payment_intent: s.payment_intent }), h.deps);
+    await processStripeEvent(event("charge.dispute.created", { id: "dp", status: "needs_response", payment_intent: s.payment_intent }), h.deps);
+    assert.equal(h.db.entitlements[0].status, "refunded", "suspension does not overwrite a refund");
+    await processStripeEvent(event("charge.dispute.closed", { id: "dp", status: "won", payment_intent: s.payment_intent }), h.deps);
+    assert.equal(h.db.entitlements[0].status, "refunded");
+  });
+  await test("shadow: renewal events never duplicate the subscription entitlement", async () => {
+    const h = harness("shadow");
+    await processStripeEvent(event("checkout.session.completed", integration("sub_r")), h.deps);
+    h.subs.set("sub_r", sub("sub_r", "active", PE));
+    for (let i = 0; i < 3; i++) await processStripeEvent(event("invoice.paid", { id: `in_${i}`, subscription: "sub_r" }), h.deps);
+    assert.equal(h.db.entitlements.filter((x) => x.source_ref === "sub_r").length, 1);
   });
   await test("shadow: lost dispute revokes", async () => {
     const h = harness("shadow");

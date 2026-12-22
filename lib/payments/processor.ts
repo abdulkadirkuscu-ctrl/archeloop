@@ -137,8 +137,7 @@ async function recordLegacy(order: VerifiedOrder, deps: ProcessorDeps): Promise<
   // pass this check; shadow mode closes that race inside a transaction.
   const existing = await deps.legacy.findOrderBySession(order.sessionId);
   if (existing) return "exists";
-  await deps.legacy.insertPaidOrder(order, deps.now().toISOString());
-  return "created";
+  return deps.legacy.insertPaidOrder(order, deps.now().toISOString());
 }
 
 async function handleCheckout(event: StripeEventLike, session: CheckoutSessionLike, deps: ProcessorDeps): Promise<Outcome> {
@@ -228,7 +227,10 @@ async function handleDispute(event: StripeEventLike, dispute: DisputeLike, deps:
     return { result: "ignored", detail: "dispute_unmatched" };
   }
   const status = effect === "suspend" ? "suspended" : effect === "restore" ? "active" : "revoked";
-  await deps.ledger.setSessionEntitlements(order.sessionId, status, `dispute_${effect}`);
+  // A won dispute only lifts the suspension; it never re-activates access
+  // that was refunded or revoked for another reason.
+  const onlyFrom = effect === "restore" ? (["suspended"] as const) : effect === "suspend" ? (["active", "grace"] as const) : undefined;
+  await deps.ledger.setSessionEntitlements(order.sessionId, status, `dispute_${effect}`, onlyFrom ? [...onlyFrom] : undefined);
   deps.log.alert(`dispute_${effect}`, { eventId: event.id, disputeId: dispute.id, sessionId: order.sessionId });
   return { result: "processed", detail: `dispute:${effect}` };
 }

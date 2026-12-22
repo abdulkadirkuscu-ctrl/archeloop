@@ -3,8 +3,10 @@
 //
 // Approved policy:
 //  - cancellation keeps access to the end of the paid period;
-//  - a failed renewal gets ONE 7-day grace window per unpaid period, never
-//    extended by further failures or retries;
+//  - a failed renewal gets ONE 7-day grace window, never extended by
+//    further failures, retries or by Stripe moving an unpaid subscription
+//    into its next period; only a successful payment makes the customer
+//    eligible for grace again;
 //  - a full refund of a one-off purchase ends what it bought; a partial
 //    refund retains access;
 //  - a dispute suspends; won restores; lost revokes.
@@ -67,16 +69,16 @@ export function decideIntegrationAccess(
         status: "active",
         periodEnd,
         endsAt: sub.cancel_at_period_end ? periodEnd : null,
-        graceUntil: null, // a successful payment clears any grace
-        graceUsedForPeriodEnd: keep.graceUsedForPeriodEnd,
+        graceUntil: null, // a successful payment clears any grace...
+        graceUsedForPeriodEnd: null, // ...and restores eligibility for a future one
         reason: sub.cancel_at_period_end ? "cancelled_at_period_end" : "paid",
       };
 
     case "past_due": {
-      // Grace is granted once per unpaid period, keyed on the period end
-      // Stripe reports. Repeated failures for the same period keep the
-      // original window; they never extend it.
-      const alreadyGranted = keep.graceUsedForPeriodEnd !== null && keep.graceUsedForPeriodEnd === periodEnd;
+      // Grace is granted once between successful payments. Repeated
+      // failures, and an unpaid subscription rolling into its next period,
+      // keep the original window; they never extend it or start a new one.
+      const alreadyGranted = keep.graceUsedForPeriodEnd !== null;
       const graceUntil = alreadyGranted
         ? keep.graceUntil
         : new Date(now.getTime() + GRACE_DAYS * DAY_MS).toISOString();
@@ -86,7 +88,7 @@ export function decideIntegrationAccess(
         periodEnd,
         endsAt: graceUntil,
         graceUntil,
-        graceUsedForPeriodEnd: periodEnd,
+        graceUsedForPeriodEnd: alreadyGranted ? keep.graceUsedForPeriodEnd : periodEnd,
         reason: inGrace ? "payment_failed_grace" : "payment_failed_grace_ended",
       };
     }

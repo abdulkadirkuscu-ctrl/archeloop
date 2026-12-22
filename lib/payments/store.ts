@@ -15,8 +15,12 @@ import type { IntegrationDecision, PriorSubscriptionState, SubscriptionLike } fr
 
 export type LegacyOrderStore = {
   findOrderBySession(sessionId: string): Promise<{ status: string } | null>;
-  /** Must throw on any database error so the webhook returns 500 and Stripe retries. */
-  insertPaidOrder(order: VerifiedOrder, paidAt: string): Promise<void>;
+  /**
+   * Must throw on any database error so the webhook returns 500 and Stripe
+   * retries. Returns "exists" when a unique index on stripe_session_id
+   * (draft migration step 3b) rejects a concurrent duplicate.
+   */
+  insertPaidOrder(order: VerifiedOrder, paidAt: string): Promise<"created" | "exists">;
   /** Best effort analytics row; failures are logged, never retried. */
   logEvent(name: string, value: string): Promise<void>;
 };
@@ -45,8 +49,8 @@ export type LedgerStore = {
   applySubscriptionState(sub: SubscriptionLike, userId: string | null, decision: IntegrationDecision): Promise<void>;
 
   findOrderByPaymentIntent(paymentIntentId: string): Promise<{ sessionId: string; userId: string; product: string } | null>;
-  /** Changes every entitlement created by that checkout session. */
-  setSessionEntitlements(sessionId: string, status: EntitlementStatus, reason: string): Promise<number>;
+  /** Changes the entitlements created by that checkout session (only those currently in `onlyFrom`, when given). */
+  setSessionEntitlements(sessionId: string, status: EntitlementStatus, reason: string, onlyFrom?: EntitlementStatus[]): Promise<number>;
 };
 
 export type StripeReader = {

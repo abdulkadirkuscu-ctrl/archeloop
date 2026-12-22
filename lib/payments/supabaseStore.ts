@@ -39,7 +39,10 @@ export function supabaseLegacyStore(db: SupabaseClient): LegacyOrderStore {
         stripe_subscription_id: order.subscriptionId,
         paid_at: paidAt,
       });
+      // 23505 = unique violation: a concurrent delivery recorded it first.
+      if (error && (error as { code?: string }).code === "23505") return "exists";
       if (error) fail("insert order", error);
+      return "created";
     },
 
     async logEvent(name, value) {
@@ -146,13 +149,14 @@ export function supabaseLedgerStore(db: SupabaseClient): LedgerStore {
       return { sessionId: String(data[0].stripe_session_id), userId: String(data[0].user_id), product: String(data[0].product) };
     },
 
-    async setSessionEntitlements(sessionId, status, reason) {
-      const { data, error } = await db
+    async setSessionEntitlements(sessionId, status, reason, onlyFrom) {
+      let query = db
         .from("entitlements")
         .update({ status, revoke_reason: status === "active" ? null : reason, updated_at: new Date().toISOString() })
         .eq("source", "stripe")
-        .eq("source_ref", sessionId)
-        .select("id");
+        .eq("source_ref", sessionId);
+      if (onlyFrom) query = query.in("status", onlyFrom);
+      const { data, error } = await query.select("id");
       if (error) fail("set entitlements", error);
       return data?.length ?? 0;
     },

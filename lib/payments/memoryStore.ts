@@ -78,6 +78,7 @@ export function memoryLegacyStore(db: MemDb, now: () => Date): LegacyOrderStore 
         paid_at: paidAt,
       });
       void now;
+      return "created";
     },
     async logEvent(name, value) {
       maybeFail(db, "logEvent");
@@ -182,10 +183,10 @@ export function memoryLedgerStore(db: MemDb, now: () => Date): LedgerStore {
       const o = db.orders.find((x) => x.stripe_payment_intent_id === paymentIntentId);
       return o ? { sessionId: o.stripe_session_id, userId: o.user_id, product: o.product } : null;
     },
-    async setSessionEntitlements(sessionId, status, reason) {
+    async setSessionEntitlements(sessionId, status, reason, onlyFrom) {
       let n = 0;
       for (const e of db.entitlements) {
-        if (e.source === "stripe" && e.source_ref === sessionId) {
+        if (e.source === "stripe" && e.source_ref === sessionId && (!onlyFrom || onlyFrom.includes(e.status))) {
           e.status = status;
           e.revoke_reason = status === "active" ? null : reason;
           n++;
