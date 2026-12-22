@@ -67,25 +67,56 @@ a GA4 `purchase` or Google Ads `conversion`, on any host. Purchase event
 generation is still tested end to end by the harness, which mocks the
 verification response, and by `lib/checkoutConversion.test.ts`.
 
-**Not covered by this check (pre-existing, unchanged):** order creation.
-Two code paths write orders that grant access:
+**Order creation (webhook test-mode safeguard).** Two code paths write
+orders that grant access. The Stripe one is now gated:
 
-- `app/api/stripe-webhook/route.ts` inserts a `paid` order for every
-  `checkout.session.completed` event with a valid signature. It does not
-  check `event.livemode`; it relies on the deployment's
-  `STRIPE_WEBHOOK_SECRET`. Production presumably holds the live endpoint's
-  secret, so test-mode events sent to production fail the signature check.
+- `app/api/stripe-webhook/route.ts` asks `lib/stripeWebhookMode.ts` before
+  handling any signature-verified event:
+
+  | Event | Normal deployment (production, or a preview without the opt-in) | Isolated test deployment |
+  | --- | --- | --- |
+  | `livemode: true` | processed exactly as before | ignored (200, no write) |
+  | `livemode: false` (test mode) | ignored (200, no write) | processed |
+  | `livemode` missing or not a boolean on the signed event, event and object flags disagree, or (for `checkout.session.completed`, the only type that writes) missing on the object | rejected (400, no write) | rejected (400, no write) |
+
+  Events of types the webhook does not handle are not rejected merely
+  because their object type has no `livemode` field (they write nothing,
+  and failing them could make Stripe disable the live endpoint). New
+  handlers that write must be added to `WRITING_EVENT_TYPES`.
+
+  "Isolated test deployment" requires **all** of: `VERCEL_ENV` is not
+  `production`; `NEXT_PUBLIC_SITE_URL` is a valid URL whose host is not
+  `www.archeloop.com` / `archeloop.com`; and the server-only variable
+  `STRIPE_TEST_ORDERS_SUPABASE_URL` equals that deployment's
+  `NEXT_PUBLIC_SUPABASE_URL`. Anything missing or malformed fails closed.
+  The code **cannot itself prove** that the named database is separate from
+  production - setting the variable is a deliberate declaration that it is.
+  Set it only on a Preview environment whose Supabase variables point to a
+  separate project (see [PREVIEW_DATABASE.md](PREVIEW_DATABASE.md)); never
+  in Production (where it is ignored anyway).
+
+  What a processed event writes is unchanged. Ignored events return 200 so
+  Stripe does not retry them; rejected ones return 400 and appear as failed
+  deliveries in the Stripe dashboard. Ignored / rejected events are logged
+  with the event type and ID only. The webhook currently handles only
+  `checkout.session.completed`; renewals, refunds and cancellations are not
+  handled (pre-existing, unchanged) - any future handler inherits the gate.
+
 - `app/api/checkout/route.ts` inserts a `private_access` order for the
-  `FOUNDING50` code without Stripe.
+  `FOUNDING50` code without Stripe. **Not gated** (existing business
+  behaviour; changing it needs approval). A preview that shares the
+  production database therefore still creates **real production
+  entitlements** if `FOUNDING50` is used there - and so do sign-ups,
+  reports, activations and feedback, which are ordinary production writes.
+  Do not use `FOUNDING50` (or log in at all) on a preview that shares the
+  production database. See also "Pre-existing technical debt".
 
-If a preview shares the production Supabase project, then (a) a Stripe
-**test-mode webhook endpoint pointed at the preview**, with its secret in
-the Preview environment, or (b) using `FOUNDING50` on the preview, would
-create **real entitlements in the production database**. Until decided
-otherwise: do not configure a test webhook endpoint for the preview and do
-not use `FOUNDING50` there, or give the preview its own Supabase project.
-Optional hardening (needs approval, not implemented): make the webhook
-ignore events with `livemode !== true` in production.
+Tests: `node --experimental-strip-types lib/stripeWebhookMode.test.ts`
+(decision rules) and `scripts/stripe-webhook-e2e.mjs` (signed events sent to
+the built route, every database write recorded by a loopback mock; usage in
+the script header). Run against the unpatched route, the end-to-end test
+fails 11 checks (test-mode and unverifiable events wrote paid orders),
+confirming it detects the gap.
 
 ---
 
@@ -103,11 +134,14 @@ ignore events with `livemode !== true` in production.
 | `lib/analyticsPrivacy.ts` | URL / referrer / title sanitising, raw-URL safety checks, event parameter allowlist |
 | `lib/checkoutConversion.ts` | Rules for a verifiable paid purchase |
 | `app/api/checkout/conversion/route.ts` | Authenticated, read-only Stripe verification |
-
+| `lib/stripeWebhookMode.ts` | Webhook test-mode safeguard (which events may write orders) |
+| `app/api/stripe-webhook/route.ts` | Existing webhook; now gated by `lib/stripeWebhookMode.ts` |
 | `scripts/tracking-e2e.mjs` | Automated browser harness (intercepts and blocks all Google requests) |
+| `scripts/stripe-webhook-e2e.mjs` | Route-level webhook test with a loopback mock database |
 
-Unit tests: `node --experimental-strip-types lib/analyticsPrivacy.test.ts` and
-`node --experimental-strip-types lib/checkoutConversion.test.ts`. Browser
+Unit tests: `node --experimental-strip-types lib/analyticsPrivacy.test.ts`,
+`node --experimental-strip-types lib/checkoutConversion.test.ts` and
+`node --experimental-strip-types lib/stripeWebhookMode.test.ts`. Browser
 harness: see "Automated tracking harness".
 
 ---
@@ -535,8 +569,9 @@ variables (Vercel → Settings → Environment Variables, environment
 | `NEXT_PUBLIC_GOOGLE_TRACKING` | `on` to show the banner / consent UI on the preview. Google measurement stays blocked by the host safeguard; only the harness can exercise it. |
 | `NEXT_PUBLIC_SITE_URL` | the branch's stable preview URL (Stripe success / cancel URLs use it) |
 | `STRIPE_SECRET_KEY` | a **test-mode** key (`sk_test_…`), never the live key |
-| `STRIPE_WEBHOOK_SECRET` | leave unset while the preview shares production Supabase (a test webhook would create real orders there) |
-| Supabase variables | shared with production unless a separate project exists - signing up / in on the preview touches live auth records |
+| `STRIPE_WEBHOOK_SECRET` | leave unset unless the preview has its own database; test-mode events are ignored without the opt-in below, but there is no reason to send them |
+| `STRIPE_TEST_ORDERS_SUPABASE_URL` | unset, unless the preview has its own Supabase project: then the same value as the preview's `NEXT_PUBLIC_SUPABASE_URL` |
+| Supabase variables | shared with production unless a separate project exists - signing up / in on the preview touches live auth records (see [PREVIEW_DATABASE.md](PREVIEW_DATABASE.md)) |
 
 `NEXT_PUBLIC_*` values are inlined at build time: redeploy after changing
 them.
@@ -549,7 +584,9 @@ shown):
 | `NEXT_PUBLIC_GOOGLE_TRACKING` | consent banner / Google tags | unset until launch is approved, then `on` | `on` (banner only; measurement blocked by host) |
 | `NEXT_PUBLIC_SITE_URL` | Stripe success / cancel URLs | `https://www.archeloop.com` | the branch preview URL |
 | `STRIPE_SECRET_KEY` | checkout, purchase verification | live key | **test-mode** key, separate Preview entry |
-| `STRIPE_WEBHOOK_SECRET` | Stripe webhook | live endpoint secret | leave unset (no test webhook to a preview sharing production data) |
+| `STRIPE_WEBHOOK_SECRET` | Stripe webhook | live endpoint secret | unset, or the test endpoint's secret once the preview has its own database |
+| `STRIPE_TEST_ORDERS_SUPABASE_URL` | webhook test-mode safeguard | **never set** (ignored in production anyway) | unset, or the preview project's Supabase URL (opt-in for isolated test orders) |
+| `VERCEL_ENV` | webhook test-mode safeguard | set by Vercel (`production`) | set by Vercel (`preview`) |
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | auth, data | production project | a separate preview project (recommended) |
 | `SUPABASE_SERVICE_ROLE_KEY` | server-side database writes | production project | a separate preview project's key (a production service-role key on a preview bypasses row-level security on live data) |
 | `ADMIN_EMAILS` | admin page access | as now | as needed |
@@ -567,7 +604,8 @@ not need a webhook. Test cards: Stripe's standard test cards (e.g. 4242…).
 
 **Supabase on the preview.** Safest: a separate Supabase project for
 Preview (same schema, no customer data), set through the Preview variables
-above. Until that exists: test only logged-out flows on the preview, do not
+above - setup steps in [PREVIEW_DATABASE.md](PREVIEW_DATABASE.md). Until
+that exists: test only logged-out flows on the preview, do not
 sign up / log in, do not use `FOUNDING50`, do not configure a Stripe test
 webhook for the preview, and use the harness `preview` suite (it mocks the
 site's `/api/*` calls and blocks Supabase requests).
@@ -842,3 +880,24 @@ Measured on unchanged commit `1bab45b` before the tracking changes:
   problems). Not fixed here, as they are unrelated to tracking.
 - `npm run build` needs the production environment variables (Supabase,
   Stripe) to collect page data; there is no `.env` in the repository.
+
+Found while auditing entitlement paths (22 Dec 2026; reported, **not
+changed** - each needs a business decision):
+
+- **`FOUNDING50` is readable in this public repository**
+  (`app/api/checkout/route.ts`). Any logged-in user who knows it can create
+  a free `private_access` order for any product, including the Integration
+  subscription, with no usage limit, expiry or per-user check, in production
+  as on any preview.
+- **Subscriptions are never revoked.** The webhook records a `paid` order on
+  the first `checkout.session.completed` only. Cancellation, failed renewal
+  and refunds are not handled, so Integration access continues after a
+  subscription ends or a payment is refunded.
+- **No idempotency.** A Stripe retry of the same event inserts a second
+  identical order row (access is unaffected; reporting may double-count
+  orders).
+- **The checkout route will create live charges on any deployment holding a
+  live `STRIPE_SECRET_KEY`.** Keep the Preview key test-mode.
+- The repository has **no database migrations**: the schema, row-level
+  security policies and auth settings exist only in the production Supabase
+  project (see [PREVIEW_DATABASE.md](PREVIEW_DATABASE.md)).
