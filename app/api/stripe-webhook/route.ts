@@ -1,6 +1,17 @@
 import { NextResponse } from "next/server";
 import Stripe from "stripe";
 import { supabaseServer } from "../../../lib/supabaseServer";
+import {
+  decideWebhookEvent,
+  webhookModeEnvFromProcess,
+} from "../../../lib/stripeWebhookMode";
+import { ledgerModeFromProcess, processStripeEvent } from "../../../lib/payments/processor";
+import {
+  supabaseLedgerStore,
+  supabaseLegacyStore,
+  supabaseReviewStore,
+} from "../../../lib/payments/supabaseStore";
+import { consoleLog } from "../../../lib/payments/store";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
@@ -24,31 +35,35 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid webhook signature" }, { status: 400 });
   }
 
-  if (event.type === "checkout.session.completed") {
-    const session = event.data.object as Stripe.Checkout.Session;
+  // Test-mode events never write to a production database; they are only
+  // processed in an explicitly configured isolated test environment
+  // (see lib/stripeWebhookMode.ts). Unverifiable mode fails closed.
+  const mode = decideWebhookEvent(event, webhookModeEnvFromProcess());
 
-    const userId = session.metadata?.user_id || null;
-    const product = session.metadata?.product || null;
-
-    await supabaseServer.from("archeloop_orders").insert({
-      user_id: userId,
-      product,
-      email: session.customer_email || null,
-      amount_due: session.amount_total ? session.amount_total / 100 : null,
-      status: "paid",
-      stripe_session_id: session.id,
-      stripe_customer_id:
-        typeof session.customer === "string" ? session.customer : null,
-      stripe_subscription_id:
-        typeof session.subscription === "string" ? session.subscription : null,
-      paid_at: new Date().toISOString(),
-    });
-
-    await supabaseServer.from("archeloop_events").insert({
-      event_name: "stripe_checkout_completed",
-      event_value: product,
-    });
+  if (mode.action === "reject") {
+    console.warn(`Stripe webhook rejected: ${mode.reason} (${event.type} ${event.id})`);
+    return NextResponse.json({ error: "Unverifiable payment mode" }, { status: 400 });
   }
 
-  return NextResponse.json({ received: true });
+  if (mode.action === "ignore") {
+    console.warn(`Stripe webhook ignored: ${mode.reason} (${event.type} ${event.id})`);
+    return NextResponse.json({ received: true, ignored: mode.reason });
+  }
+
+  // Payment verification, de-duplication and (in shadow mode only) the new
+  // entitlement ledger: see lib/payments/processor.ts. Access checks still
+  // read archeloop_orders exactly as before.
+  const shadow = ledgerModeFromProcess() === "shadow";
+  const result = await processStripeEvent(event, {
+    legacy: supabaseLegacyStore(supabaseServer),
+    reviews: supabaseReviewStore(supabaseServer),
+    ledger: shadow ? supabaseLedgerStore(supabaseServer) : null,
+    stripe: shadow
+      ? { retrieveSubscription: (id) => stripe.subscriptions.retrieve(id) }
+      : null,
+    now: () => new Date(),
+    log: consoleLog,
+  });
+
+  return NextResponse.json(result.body, { status: result.status });
 }
