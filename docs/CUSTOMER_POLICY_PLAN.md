@@ -394,3 +394,48 @@ Design only; no code, promotion or grant exists. Technical design:
   from revenue, conversions and customer metrics.
 - Private codes or invitation links are never published; an invitation
   works only for the named recipient's verified account.
+
+## 11. Subscription contracts regime (from 1 Jan 2027) [LEGAL REVIEW]
+
+Plan only; nothing is implemented, published or activated.
+
+**Verified from official sources (statute and government guidance, not
+legal advice)**:
+
+- DMCC Act 2024 Part 4 Chapter 2 and Schedules 22-23 commence on
+  **1 Jan 2027** (SI 2026/1365); the supporting regulations (SI 2026/1275)
+  come into force the same day.
+- GOV.UK guidance (Dec 2026): the rules are **not retrospective**. They
+  apply to contracts entered on or after 1 Jan 2027, even where an earlier
+  contract auto-renews after that date. Existing Integration members are
+  therefore not covered (best practice: treat them consistently).
+- A subscription contract is one that renews automatically unless the
+  consumer acts. The one-off Report and Bundle do not auto-renew and are
+  likely outside the regime [LEGAL REVIEW to confirm].
+
+**Obligations for new monthly sign-ups (statute; how to meet them is
+policy)**:
+
+| Area | Requirement | Planned approach |
+| --- | --- | --- |
+| Pre-contract information | Key information before sign-up, prominently | Checkout panel: £15 per month, renews monthly until cancelled, how to cancel, cooling-off |
+| Recurring price | Amount and frequency clear | Shown beside the subscribe button |
+| Reminders | Roughly every 6 months for monthly contracts | Scheduled email (needs the email provider) |
+| Cooling-off | 14-day initial cooling-off period | Wording and refund handling [LEGAL REVIEW on the digital content interaction, guidance 6.2.3 not yet reviewed] |
+| Cancellation | Straightforward online exit where sign-up was online; instructions findable | Stripe Customer Portal cancellation linked from the account page (not built today) |
+| Durable medium | Contract information and notices in a durable form | Confirmation email; Stripe receipts as interim [LEGAL REVIEW] |
+| End-of-contract notices | Notice when a contract ends | Email on cancellation and end of period |
+| Refunds | As required for cooling-off and any statutory cases | Refund runbook; entitlements follow Stripe-verified refunds |
+| Evidence of agreement | Record what was agreed | Store terms version and timestamp with the order |
+
+**Pause option (prepared, not active)**: a server-side switch that hides
+and refuses new monthly Integration checkout from 1 Jan 2027 until the
+items above are live. Existing members, renewals, cancellation and the
+one-off products are unaffected. Activation needs owner approval.
+
+**Earlier one-off launch**: the Report and Bundle could launch before the
+subscription items are ready, subject to legal confirmation that they are
+outside the regime and to the general checkout and refund wording.
+
+PDF delivery is not advertised until it works reliably; advertising stays
+paused.

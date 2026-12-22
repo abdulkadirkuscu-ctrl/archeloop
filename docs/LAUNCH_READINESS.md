@@ -1,11 +1,17 @@
 # Launch readiness - master plan
 
-Status as of 22 Dec 2026. Production runs `main` @ `1bab45b` (deployed
-18 Jul 2026). **Nothing below is merged, deployed or published without the
-owner's explicit approval.** Evidence levels used: *mock-tested* (local
-mocks, synthetic data), *real integration* (isolated preview project +
-Stripe test mode), *production-verified* (checked live after release). No
-item is production-verified yet.
+Status as of 23 Dec 2026. Production runs `main` @ `3c5a2c6` (promotional
+code hotfix, deployed 22 Dec 2026 18:20 UTC). **Nothing below is merged,
+deployed or published without the owner's explicit approval.** Evidence
+levels used: *mock-tested* (local mocks, synthetic data), *real
+integration* (isolated preview project + Stripe test mode),
+*production-verified* (checked live after release).
+
+Branches: `release/payment-integrity` (payment changes only, on top of
+main - the candidate for the payment release), `phase1/payment-integrity`
+(development history, on the tracking branch),
+`feature/google-ads-conversion-tracking` (unfinished; not to be shipped
+with payments).
 
 Objective: a **minimum safe commercial launch (MSCL)** of the approved
 commercial model, then controlled improvement. Provider dashboards (Stripe,
@@ -35,6 +41,45 @@ Planning documents:
   described as guaranteed.
 - Existing customer entitlements and previously agreed benefits preserved.
 - Statutory consumer and privacy rights are never limited by any policy.
+
+### Integration review safeguards (recorded 23 Dec)
+
+Checked before `release/payment-integrity` can be proposed for merge:
+
+1. **Ownership transfer**: payment recovery must not rely solely on a
+   matching email to move a purchase to another account. Verified
+   ownership, appropriate authorisation and an audited recovery process are
+   required. *Gap*: `lib/payments/review.ts` currently allows a grant to a
+   different account when its confirmed email equals the Stripe customer
+   email; this path must be removed or replaced (grant to the claimed
+   account only; transfers through a separate audited recovery runbook)
+   before release.
+2. **Unique index**: confirm the exact `CREATE UNIQUE INDEX CONCURRENTLY`
+   procedure (outside a transaction block, one statement), its locking,
+   recovery from an `INVALID` index (drop concurrently, resolve, retry) and
+   rollback on the preview before production.
+3. **Pending-payment screen**: verify the real customer-facing screen in
+   integration tests. *Gap*: only the backend check
+   (`hasOpenReviewForUser`) exists; no customer-facing pending screen is
+   built yet. Backend logic and working customer-facing functionality are
+   reported separately.
+4. **Tracking integration later**: preserve the payment integrity changes
+   and the deployed promotional-code hotfix; keep the verified Stripe
+   `session_id` in the success URL needed for purchase conversions.
+5. **No deployment without migrations**: the release must not be
+   deployable without migration `_01`, and must not silently lose
+   quarantined payments. *Gap*: today a missing `payment_reviews` table
+   gives a retryable 500 and an `event_processing_failed` alert, but there
+   is no deployment gate and reconciliation is not scheduled; Stripe stops
+   retrying after about 3 days. A pre-deployment check (migration objects
+   present) and a reconciliation run are required.
+6. **Stripe CLI** stays unauthenticated until the isolated test
+   environment is ready; check the available distribution authenticity
+   checks before using it with credentials.
+7. **New-subscription pause** stays a prepared option, not activated,
+   pending legal review and the owner's explicit approval.
+8. **Existing entitlements** preserved; no interim £0 order for the owner
+   account.
 
 ## 2. Approved commercial direction (planning; subject to legal and operational review)
 
@@ -80,15 +125,19 @@ time.
 
 | Requirement | Status | Evidence | Depends on | Effort | Acceptance | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
-| Retire all access codes | Built; [PR #1](https://github.com/abdulkadirkuscu-ctrl/archeloop/pull/1) open for review (`008719a` + test `3522292`) | 51/51 route checks (`scripts/checkout-promo-e2e.mjs` on the hotfix branch); control run shows production grants free `private_access` | - | done | Production refuses any code with the message; no order or Stripe session created; no-code checkout unchanged | **Yes** (merge + deploy) |
-| Historical redemption audit | Planned | Read-only SQL in PR description | Hotfix deployed | owner 1 h | Counts reviewed; decision on legacy access recorded | Yes (decision) |
+| Retire all access codes (`FOUNDING50`, `FOUNDINGFREE`, any code) | **Deployed** 22 Dec 2026 (`3c5a2c6`, PR #1) | 51/51 route checks before merge. **Production-verified, unauthenticated**: every code (incl. case / whitespace variants, `FOUNDINGFREE`) refused with HTTP 400 before login and before any order or Stripe session; no-code checkout and webhook responses unchanged; site pages load | - | done | Production refuses any code; no order or Stripe session created; no-code checkout unchanged | done |
+| Authenticated production checks (existing access still works; no-code checkout reaches Stripe at £19 / £29 / £15 per month without paying; code refused while signed in with no new `private_access` row; no new errors in Vercel production logs) | **Outstanding - owner** | - | - | owner 0.5 h | All pass | - |
+| Recovery if a problem appears | Policy | - | - | - | **Fix forward** from main; never roll back to `1bab45b` (re-opens the codes) | Yes |
+| Historical redemption audit | Read-only SQL provided (23 Dec) | - | - | owner 1 h | Counts reviewed; decision on legacy access recorded; nothing revoked automatically | Yes (decision) |
 
 ### 2. Stripe
 
 | Requirement | Status | Evidence | Depends on | Effort | Acceptance | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
 | Test-mode webhook gate | Built (tracking branch `11e9a61`) | 16 unit + 38 route checks | - | done | Test events never write in production | Yes (release) |
-| Idempotent, recoverable webhook; 500 on failure; `payment_status` and delayed payments; amount / currency / product / user verification | **Built locally, mock-tested** (branch `phase1/payment-integrity`, not committed) | 62 unit + 74 route checks; the old route fails 14 of the new route checks | Preview DB for real integration tests; migration approval for shadow mode | 1-2 more (real-DB tests, fixes) | Duplicate / concurrent / crashed events produce exactly one order; DB failure retried; unpaid / wrong-amount sessions grant nothing | Yes (release; migration) |
+| Idempotent, recoverable webhook; 500 on failure; `payment_status` and delayed payments; amount / currency / product / user verification | **Built, mock-tested** on `release/payment-integrity` (`428c6c0`) | 88 unit + 86 route + 16 gate checks | Preview DB; migration 01 run there | 1-2 (real-DB tests, fixes) | Duplicate / concurrent / crashed events produce exactly one order; DB failure retried; unpaid sessions grant nothing | Yes (release; migration) |
+| Payment quarantine (paid but unverifiable sessions stored in `payment_reviews`; audited, Stripe-checked resolution; no manual grant override) | **Built, mock-tested** (same branch) | Unit + route checks incl. persistence failure -> 500, redelivery, concurrent resolution | Migration 01; admin hardening for a resolution UI | 1-2 (UI later) | No paid session is acknowledged without an order or a review | Yes |
+| Database-enforced duplicate prevention (unique `stripe_session_id`) | Draft migration 01, **unexecuted**; concurrency safety **not yet verified on a real database** | Mock: simultaneous deliveries -> one order with the index, duplicates without it | Pre-migration audit (no duplicates) | owner + 0.5 | 5 concurrent deliveries on preview -> one order | **Yes** |
 | Live endpoint event subscriptions extended | Not started | - | Webhook rebuild | owner 0.5 h | Endpoint lists the handled events | Yes |
 | One Stripe Customer per user | Planned | - | Migrations | 1 | Every new purchase has a customer | - |
 | Customer Portal (billing, invoices, cancel at period end) | Not started | - | Customer per user | owner 1 h + 1 | Portal opens for the signed-in user only; cancellation ends at period end | Yes (portal settings) |
@@ -100,7 +149,7 @@ time.
 | Requirement | Status | Evidence | Depends on | Effort | Acceptance | Approval |
 | --- | --- | --- | --- | --- | --- | --- |
 | Separate preview project | Not started | Guide on tracking branch | - | owner 1-2 h | Preview writes land only in the preview project | - |
-| Migrations (event log, entitlements, subscriptions, deliveries, order columns, environment marker, audit log) | Phase 1 subset as a draft file (`supabase/migrations_draft/`), **unexecuted**; rest in Appendix A | - | Preview project, duplicate audit | 1-2 | Applied to preview; RLS on; functions executable by service role only | **Yes** |
+| Migrations | Drafts on `release/payment-integrity`, **unexecuted**: `20261223_01` (unique index, `payment_reviews`, audit log - release prerequisite), `20261223_02` (shadow ledger); rest in Appendix A | - | Preview project, pre-migration audit | 1-2 | Applied to preview; RLS on; functions executable by service role only | **Yes** |
 | Backups | Unknown plan | - | - | owner | Daily backups confirmed (Pro plan); restore procedure documented | Yes (plan cost) |
 | Private storage bucket for PDFs | Not started | - | - | owner 0.5 h | No public access; signed URLs only | - |
 | Auth settings (confirm email, secure email change, rate limits, redirect URLs) | Partly | Existing templates | - | owner 1 h | Settings match the checklist | - |
@@ -244,7 +293,7 @@ promise, no promotions, no new commercial model.
 | Live Stripe endpoint subscribed to `checkout.session.async_payment_succeeded` / `_failed` | Stripe dashboard |
 | Consent-first tracking released; Tag Assistant shows default-denied consent | Production check |
 | Terms (incl. withdrawal / refund wording), privacy notice, cookie policy reviewed and published; checkout pre-contract information and digital-content consent live | Legal review sign-off |
-| Monthly Integration subscription **either** compliant with the subscription-contract regime in force from 1 Jan 2027 **or** not offered for new sign-ups until it is | Legal review [LEGAL REVIEW]; approval for any change to what is on sale |
+| Monthly Integration subscription **either** compliant with the subscription-contract regime in force from 1 Jan 2027 (SI 2026/1365; regulations SI 2026/1275; applies to contracts made on or after that date, not to existing members) **or** new sign-ups paused until it is (pause option prepared, not active: policy plan 11) | Legal review [LEGAL REVIEW]; approval for any change to what is on sale |
 | Confirmation on a durable medium (Stripe receipts as interim, if legal review accepts) | Test-mode receipt |
 | Support contact and refund runbook; daily check of `[payments-alert]` logs | Runbook; log search saved |
 | No-go if: any test-mode event writes to production, any unexplained order discrepancy, or open legal items on checkout wording | - |
@@ -284,7 +333,7 @@ admin routes only for delivery problems; alerts by email.
 
 | Week | Engineering (local / preview) | Owner (dashboards, decisions) | Parallel |
 | --- | --- | --- | --- |
-| 0 | Phase 1 code done locally (mock-tested) | Approve and deploy hotfix; run audit SQL; create preview Supabase project (payments plan 8.1) | Legal review of policy plan and checkout wording starts |
+| 0 | Phase 1 code done locally (mock-tested); release branch and quarantine built (done 23 Dec) | Hotfix deployed (done); authenticated hotfix checks; run audit SQL; create preview Supabase project (payments plan 8.1) | Legal review of policy plan and checkout wording starts |
 | 1 | Phase 1 real integration tests on preview; checkout disclosures (draft wording); PDF proof of concept | Approve Phase 1 legacy-mode release; Stripe endpoint events; Stripe receipts | Google clean-up |
 | 2-3 | **Stage 1 release** (tracking + Phase 1 legacy mode + disclosures) once legal texts are ready; migration on preview, shadow mode there; legacy backfill | Publish reviewed legal texts; subscription-regime decision; email provider + DNS; confirm plans and backups | Advertising decision for Stage 1 |
 | 3-4 | Per-report purchase; subscription lifecycle; Customer Portal; order history; checkout disclosures (draft wording) | Configure Customer Portal; approve dependencies for PDF | Legal review continues |
@@ -345,6 +394,8 @@ not yet built (mapping alerts only).
 | 22 Dec | Commercial model amendment: no mandatory 90-day expiry, reminders or 120-day deletion; standalone PDF; report library; self-service |
 | 22 Dec | Commercial direction approved for planning: 12-month minimum online access, 60-day notice, no lifetime guarantee, reports independent of membership (all subject to legal review) |
 | 22 Dec | Phase 1 payment integrity approved for local implementation with mock tests; owner, complimentary and promotional access approved for design only |
+| 22 Dec | Hotfix PR #1 merged (`3c5a2c6`) and deployed to Production; unauthenticated checks passed; authenticated checks outstanding; recovery is fix-forward only |
+| 23 Dec | `release/payment-integrity` created from main with payment files only (no tracking); payment quarantine and draft migrations built (unexecuted); Stripe CLI installed (test mode only, not logged in); Resend chosen for planning |
 
 ## 10. Remaining decisions [DECIDE]
 
@@ -356,8 +407,9 @@ not yet built (mapping alerts only).
 5. Reference price claims.
 6. Earlier advertising option (section 6).
 7. Email provider; approval of PDF rendering dependencies.
-8. Stage 1 go-ahead and whether the monthly subscription stays on sale
-   from 1 Jan 2027 before the subscription-regime review is complete.
+8. Stage 1 go-ahead and whether to activate the prepared pause on new
+   monthly sign-ups from 1 Jan 2027 until the compliance items in policy
+   plan 11 are live (existing members unaffected).
 9. Interim owner access before enforcement (payments plan 14.1).
 10. Promotions at Stage 1 (recommended: none) and the move to Stripe
     Prices (14.5).

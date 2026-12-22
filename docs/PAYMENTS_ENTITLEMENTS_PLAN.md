@@ -649,6 +649,42 @@ Prices** (looked up by `lookup_key`) before promotions launch.
 Cost: about 1-1.5 days plus owner dashboard time; changes live Stripe
 objects and checkout (both need approval). Not needed for Stage 1.
 
+**Test-mode catalogue (prepared 23 Dec, test mode only, nothing created
+live)**:
+
+| Offer | Product | Price | Lookup key |
+| --- | --- | --- | --- |
+| Report | ArcheLoop Report | £19.00 one-off | `report_gbp_1900_v1` |
+| Bundle | ArcheLoop Bundle | £29.00 one-off | `bundle_gbp_2900_v1` |
+| Integration | ArcheLoop Integration | £15.00 per month | `integration_gbp_1500_month_v1` |
+
+- A price change creates a new Price with a new version (`_v2`); the
+  lookup key is transferred only by an approved change. Old Prices stay
+  for history.
+- Switch by a server-side flag (`STRIPE_CATALOG_MODE` = `inline` default,
+  or `prices`). **No silent fallback**: in `prices` mode a missing,
+  inactive or mismatched Price (currency, amount, interval, product)
+  refuses checkout with an error and an alert; it never falls back to
+  inline `price_data` or a different offer.
+- Verification then checks the expected Price ID as well as the amount, so
+  a catalogue error cannot produce a quarantined real payment.
+- Stripe's native promotion restrictions (product applicability,
+  `max_redemptions`, `first_time_transaction`, customer restriction,
+  minimum amount, expiry) are per Stripe customer, not per ArcheLoop
+  account; per-account limits use the `promo_redemptions` reservation.
+- Categories stay separate in data and reports: paid, discounted (paid
+  with a Stripe promotion), owner, complimentary, founding (legacy).
+
+**Payment quarantine (built on `release/payment-integrity`, unexecuted
+migration `20261223_01`)**: a real, paid payment that fails verification
+or conflicts with an existing order is stored in `payment_reviews` (Stripe
+IDs only, no email or payload) before the event is acknowledged; a storage
+failure returns 500 so Stripe retries. No entitlement is granted until an
+audited resolution that re-checks Stripe: grant (still paid, not refunded,
+passes verification), refunded (full refund in Stripe) or dismissed (unpaid
+in Stripe or a matching order exists). Terminal states are final; every
+resolution is written to an append-only audit log.
+
 ### 14.6 Financial and analytics integrity
 
 - Revenue = Stripe-verified orders only (`source = stripe`, amount from
