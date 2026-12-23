@@ -655,7 +655,11 @@ function of that name, the import stops (single transaction) and that
 definition is removed from the import file - the preview's function and
 trigger are never overwritten or disabled.
 
-### 8.3 Schema transfer procedure (prepared, NOT executed; each step needs approval)
+### 8.3 Schema transfer procedure (completed 23 Dec; each step was approved separately)
+
+Steps 0-3 below are the procedure as approved. Steps 4-6 are the original
+sketches; the executed versions were stricter and are summarised in
+"Executed import and results" at the end of this section.
 
 Files stay in `C:\Users\abkus\archeloop-schema` (outside the repository and
 OneDrive). Client: PostgreSQL 17.12 in
@@ -778,6 +782,72 @@ for the application tables; storage trigger definitions compared with
 production; then a schema-only dump of the preview compared with
 `prod-schema-import.sql`. Cross-account isolation is tested through the
 app with two synthetic users. Files are deleted after verification.
+
+**Executed import and results (23 Dec, run by the owner in their own
+terminal; SQL, runner and snapshot files kept outside the repository,
+integrity-pinned by SHA-256).**
+
+- Import file: the production schema-only dump without privileges, minus
+  `CREATE SCHEMA public`, its comment and the production
+  `rls_auto_enable` function (the preview keeps its own). Grants file:
+  `REVOKE ALL` on the 7 tables from `PUBLIC`, `anon`, `authenticated`,
+  `service_role`, then only the `service_role` privileges the code uses
+  (LAUNCH_READINESS, "Preview least-privilege architecture"). This replaces
+  the broader step 4 sketch (no DELETE, no UPDATE except
+  `integrated_visions`).
+- Runner: preview endpoint and `verify-full` enforced, production
+  identifiers refused, hidden password prompt, credential cleared in
+  `finally`, 180 s watchdog. One transaction: a fail-closed guard (exact
+  server version, architecture, extensions, empty `public` schema, no
+  users / buckets / files / payment objects, `ensure_rls` bound to the
+  preview's `rls_auto_enable`), then import, grants and assertions; COMMIT
+  only with an explicit `-Commit` switch, otherwise ROLLBACK. Independent
+  read-only snapshots before and after every run.
+- **Rehearsals**: first attempt failed safely in the guard
+  (`text || "char"` ambiguity; fixed with explicit casts; nothing
+  created). **Two rollback-only rehearsals passed**; each pair of
+  snapshots byte-identical.
+- **Permanent import committed**: guard and every assertion passed, then
+  COMMIT. Post-commit snapshot: server version, extensions, preview RLS
+  function, event triggers, default privileges, users, buckets and files
+  unchanged; changes limited to 19 relations (7 tables, 12 indexes), their
+  14 automatic row and array types, and 10 policies. **Post-commit
+  verification passed in a new read-only session**: 7 tables with the
+  audited column counts, all empty, RLS on; 12 indexes; 4 foreign keys to
+  `auth.users` with the production delete rules (activations and visions
+  cascade, orders set null, reports no action); 10 policies, all
+  `authenticated`; `anon` / `authenticated` / `PUBLIC` hold none of the 8
+  table privileges (inherited included); `service_role` holds exactly the
+  approved set; no API role is a member of `service_role` or `postgres`;
+  no other `public` functions; no payment-integrity tables.
+- **No production rows, users, storage objects or secrets were copied.**
+  Production was not modified.
+- **Outstanding**: preview default privileges still grant API roles
+  TRUNCATE / REFERENCES / TRIGGER / MAINTAIN on future `postgres`-owned
+  tables; every new table needs explicit `REVOKE` plus minimal `GRANT`.
+  Step 6 items not covered above are in 8.4.
+
+### 8.4 Remaining preview verification (prepared, NOT executed; each check needs approval)
+
+Scripts are in `C:\Users\abkus\archeloop-schema` (outside the repository),
+use the same endpoint, TLS and credential rules as the import runner, and
+are integrity-pinned. None writes anything that persists.
+
+| Check | How | Needs |
+| --- | --- | --- |
+| A. Catalog verification (repeatable) | `run-preview-readonly-checks.ps1 -Check Verify`: the post-commit assertions again, READ ONLY transaction | Preview DB password |
+| B. Effective privileges | `-Check Probe`: as `anon`, `authenticated` and `service_role`, plans and executes SELECT / INSERT / UPDATE / DELETE on each table with `WHERE false` (zero rows; 84 checks); aborts first if any table has rows; TRUNCATE checked by catalog only; transaction always rolled back. Not READ ONLY, because that would reject writes before the privilege check | Preview DB password |
+| C. Schema export | `-Check Export`: `pg_dump --schema-only --schema=public --no-owner` (with privileges) of the preview; pg_dump uses its own read-only snapshot | Preview DB password |
+| D. Structural comparison | `compare-preview-schema.ps1` (offline): application statements must equal `preview-import.sql` exactly; table grants must equal the approved matrix; expected differences classified and listed, not failed (pg_dump metadata, ownership, `CREATE SCHEMA` / comment, the preview's own `rls_auto_enable` and its grants, schema grants, default privileges). Tested offline: production's grants are detected as differences | Nothing (local files) |
+| E. Data API, anonymous | `check-preview-data-api.ps1`: one GET per table to the preview REST endpoint with the publishable key (`limit=1`); every table must be refused (no 2xx); secret or service-role keys and other projects refused; key read hidden, never printed | Preview publishable key (no DB password) |
+| F. Authenticated role (later) | Two synthetic accounts (reserved `example.com` addresses, created in the preview dashboard with auto-confirm, no email sent); sign in to obtain a user token; GET each table through the Data API - expected refusal (`authenticated` has no table privileges, so policies are never reached); then cross-account checks through the app. Afterwards `auth.users` is no longer 0, so check A's "no users" assertion must be updated deliberately; accounts deleted after testing | Approval to create synthetic users; publishable key; synthetic passwords (hidden prompt) |
+| G. Vercel isolation | Preview environment variables point only to the preview project (URL, publishable key, service-role key) and Stripe test keys (`sk_test_`, `pk_test_`, test `whsec_`); production variables unchanged; no production values scoped to Preview; Vercel Authentication stays on; preview deployments not linked to the production domain; no tracking IDs or GTM in Preview | Owner (Vercel dashboard); changes need approval |
+| H. Stripe test-mode isolation | Test-mode products / prices only; test webhook endpoint targets only the preview deployment; live endpoint unchanged; test-mode gate rejects test events in production; Stripe CLI stays unauthenticated until approved (then restricted to test mode); no live keys anywhere in the preview | Owner (Stripe dashboard); CLI login needs approval |
+
+Order: A, B, C+D (one connection each, then offline), E; then G and H
+before any Stripe test transaction; F when synthetic users are approved.
+Effective `service_role` privileges are tested by B inside the database;
+the service-role key itself is not used for verification.
 
 ## 9. Monitoring and reconciliation
 
