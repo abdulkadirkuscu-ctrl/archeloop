@@ -1002,6 +1002,110 @@ branch and note which environment values they were built with. Confirm
 Deployment Protection: **Vercel Authentication on** for previews. Nothing
 changed.
 
+**G1 results (23 Dec, owner, read-only; no changes; no values revealed).**
+
+- *Variables*: shared by Production and Preview (one entry, both scopes):
+  `NEXT_PUBLIC_SUPABASE_ANON_KEY` (2 Jul), `STRIPE_WEBHOOK_SECRET`,
+  `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, `STRIPE_SECRET_KEY` (30 Jun),
+  `NEXT_PUBLIC_SITE_URL` (23 Jun). Separate entries:
+  `NEXT_PUBLIC_SUPABASE_URL` (Production, Preview, Development) and
+  `SUPABASE_SERVICE_ROLE_KEY` (Production, Preview), all 30 May. Not
+  observed: `STRIPE_TEST_ORDERS_SUPABASE_URL`, `PAYMENTS_LEDGER`,
+  `ADMIN_EMAILS`, a Google tracking variable (not proven absent from every
+  branch-specific or inherited configuration).
+- *Interpretation (inferred, not proven)*: the Preview Supabase entries
+  predate the preview project (created 23 Dec), so they cannot point to
+  it; previews share the production anon key, which only works with the
+  production project, so previews most likely use the **production
+  database** with a production service key, the **production Stripe
+  secret key** and production webhook secret, and the production site URL
+  for checkout returns. Separate entries do not prove separate projects.
+- *Deployments (supplied list of 20, not necessarily complete history)*:
+  18 Ready + 1 Error Preview, 1 Ready Production (`main` `3c5a2c6`).
+  `plan/payments-entitlements` 11 Ready + 1 Error (`c712c8d`);
+  `release/payment-integrity` 1 (`428c6c0`); `phase1/payment-integrity` 2
+  (`9041591`, `9a79978`); `hotfix/retire-founding50` 2;
+  `feature/google-ads-conversion-tracking` 2 (`11e9a61`, `cc7f418`) - its
+  checkout predates the hotfix (still accepts the retired codes and inserts
+  `private_access` orders). **Every push, including documentation-only
+  pushes, builds an application preview.**
+- *Protection*: Vercel Authentication on, Standard Protection; no
+  shareable links, automation bypass secrets, protection exceptions or
+  OPTIONS allowlist paths; trusted sources = this project, matching
+  environments, development tokens allowed for previews; protected source
+  maps not established. Historical protection has not been independently
+  tested. Protection limits who can open a preview; it does **not** remove
+  the production credentials the previews hold.
+- No misuse, unauthorised access or live payment through a preview has
+  been established.
+
+**Facts that shape the remediation.** Vercel fixes a deployment's
+environment values when it is built: changing or removing a variable
+affects only **future** deployments. Existing previews keep their values
+until they are deleted (or the credentials are rotated, which would also
+affect Production). Removing the Preview scope from a shared variable
+leaves its Production value and scope unchanged; the running Production
+deployment is unaffected and needs no redeploy.
+
+**Staged remediation (each stage needs approval; owner dashboard steps).**
+
+- **R0 - freeze (now)**: no pushes to any branch and no redeploys until R1
+  is in place. Documentation updates are committed locally only.
+- **R1 - stop automatic preview builds**: Vercel -> Settings -> Build and
+  Deployment -> Ignored Build Step -> built-in option **"Only build
+  production"** (preferred over a custom command; per Vercel's project
+  settings documentation). Verify with one documentation push: the new
+  Preview deployment shows as canceled / skipped, not built. Production
+  deploys from `main` still build (checked at the next approved `main`
+  change). For R7 the setting is changed deliberately for the single
+  approved release-branch preview, then set back. Offline inspection (23
+  Dec): no `vercel.json`, `vercel.ts`, `now.json` or `.vercelignore` exists
+  in any branch tip, in the previewed commits `cc7f418`, `9a79978`,
+  `c712c8d`, or anywhere in the repository history; no `ignoreCommand`,
+  `git.deploymentEnabled` or build-command override in code or
+  `package.json` - so nothing in the repository overrides the dashboard
+  setting. A `vercel.json` / `vercel.ts` with `ignoreCommand` or
+  `git.deploymentEnabled` added later would take precedence for the
+  commits containing it; any such file needs review before it is merged.
+- **R2 - retire obsolete previews**: delete Preview deployments only, in
+  this order: tracking branch (pre-hotfix checkout), `phase1`, `release`,
+  `hotfix/retire-founding50`, then `plan/payments-entitlements` (including
+  the Error deployment). Before each deletion confirm the environment label
+  is **Preview**. Never delete the Production deployment `3c5a2c6`; keep
+  earlier Production deployments for Instant Rollback (rollback policy:
+  fix forward; never roll back to `1bab45b`). The deployment list is
+  re-checked afterwards for previews outside the supplied 20.
+- **R3 - remove production values from Preview**: for the five shared
+  variables, remove only the **Preview** scope (do not delete the entry,
+  do not edit the Production value). Remove the 30 May Preview entries of
+  `NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Review the
+  Development entry separately (local `vercel env pull`). Result: Preview
+  has no values until G2 adds branch-specific preview values. Credential
+  rotation is a separate owner decision (no compromise established;
+  rotation would affect Production).
+- **R4 - code safeguards (approval for code changes; on
+  `release/payment-integrity`, local build, no deploy)**: (a) load Google
+  Analytics only on the production hosts (reuse `isProductionHost`); (b)
+  `testOrdersEnabled` refuses the production Supabase project reference
+  explicitly, with unit tests; (c) no change to scoring, pricing, routes or
+  auth. Pushed only after R1, so the push builds nothing.
+- **R5 - preview Supabase (approval)**: disable new sign-ups; Site URL and
+  redirect URL set to the release branch alias (G3). `ADMIN_EMAILS` stays
+  unset in Preview.
+- **R6 - prepare G5 and G7 scripts (offline)**: guarded read-only row check
+  for synthetic data (preview endpoint only) and a guarded cleanup limited
+  to the synthetic user ids, in one transaction, with before/after
+  snapshots; offline tests.
+- **R7 - then G2-G7** as below, building only the single approved
+  release-branch preview deployment (R1 setting changed deliberately for
+  it, then restored).
+
+Release blockers are unchanged by this plan: email-only reassignment,
+pending-payment screen, migration readiness and scheduled reconciliation,
+payment-table grants, `SECURITY DEFINER` search paths, order-safety
+constraints, the £39 reconciliation, application security and legal
+requirements.
+
 **G2 - Preview variables (approval; owner, dashboard).** Branch-specific
 Preview values for `release/payment-integrity` only:
 
