@@ -827,7 +827,7 @@ integrity-pinned by SHA-256).**
   tables; every new table needs explicit `REVOKE` plus minimal `GRANT`.
   Step 6 items not covered above are in 8.4.
 
-### 8.4 Remaining preview verification (prepared, NOT executed; each check needs approval)
+### 8.4 Remaining preview verification (A-D passed 23 Dec; E provisional; F-H not started; each check needs approval)
 
 Scripts are in `C:\Users\abkus\archeloop-schema` (outside the repository),
 use the same endpoint, TLS and credential rules as the import runner, and
@@ -848,6 +848,63 @@ Order: A, B, C+D (one connection each, then offline), E; then G and H
 before any Stripe test transaction; F when synthetic users are approved.
 Effective `service_role` privileges are tested by B inside the database;
 the service-role key itself is not used for verification.
+
+**Results (23 Dec, run by the owner):**
+
+- **A passed** (independent read-only verification).
+- **B passed**: all 84 effective-privilege tests as expected; rolled back,
+  zero rows touched.
+- **C done**: `preview-schema-export-20261223-152612.sql`, 16,051 bytes,
+  SHA-256 `D435CDF0…F875D24F` (kept outside the repository).
+- **D passed**: all 40 application statements identical to the import
+  file; table grants exactly the approved `service_role` matrix.
+- **E provisional, not verified**: all 7 tables returned HTTP 401. The
+  script at that time treated any error status as a refusal and did not
+  check the error code, so it did not distinguish PostgreSQL permission
+  denied from a rejected key. (An earlier attempt with a wrongly formatted
+  key was refused locally before any request.) The script now passes a
+  table only on SQLSTATE `42501` with message `permission denied for table
+  <name>` and HTTP 401 (PostgREST's status for the anonymous role);
+  reaching PostgreSQL also proves the key was accepted. A bare 401, a
+  missing table or any other error is reported as inconclusive and fails.
+  **Re-run required** before E is marked verified.
+
+**Check F - procedure (prepared, NOT executed; needs approval).** Script
+`check-preview-auth-data-api.ps1` (outside the repository).
+
+1. *Accounts (owner, preview dashboard only)*: Authentication -> Users ->
+   Add user -> Create new user, with **Auto Confirm User** on (no email is
+   sent): `archeloop-synthetic-a@example.com` and
+   `archeloop-synthetic-b@example.com` (reserved domain, not deliverable).
+   Unique random passwords from a password manager, never reused, never
+   in files, chat or command lines. Confirm the project reference in the
+   dashboard URL is the preview before creating.
+2. *Expected permissions*: `authenticated` holds no table privileges, so
+   every Data API read or write on the 7 tables must fail with `42501`
+   (HTTP 403 for a signed-in role) **before** any RLS policy is evaluated.
+   All application data access goes through server routes with the
+   service role.
+3. *Script*: hidden prompts for the publishable key and each password;
+   refuses secret keys, non-synthetic addresses and tokens whose role is
+   not `authenticated`, whose issuer is not the preview, or whose email
+   does not match. Per account: sign in; `/auth/v1/user` returns only its
+   own id; GET (`limit=1`) and POST of an **empty array** (zero rows) to
+   each table must return `42501` for that table (28 checks per account);
+   sign out. A and B must have different ids. Prints only status, code and
+   verdict; key, passwords and tokens cleared in `finally`.
+4. *Cross-account isolation*: at the Data API layer it follows from step 2
+   (neither account can read any row, including the other's). Isolation of
+   **application data** (A cannot see B's reports, results, activations,
+   integrated visions or orders through `/api/*` routes) needs a preview
+   deployment (check G) and synthetic rows created through the app; it is a
+   later step with its own approval, and must not create paid orders.
+5. *Cleanup*: check F creates no rows. Delete both users in the preview
+   dashboard (Authentication -> Users -> Delete). Foreign keys: activations
+   and visions cascade, orders set null, reports **no action** - if later
+   app tests create reports, those rows must be removed first (separate
+   approval). Then re-run check A, which asserts zero users: that is the
+   cleanup proof. While the accounts exist, check A fails on the user count
+   by design.
 
 ## 9. Monitoring and reconciliation
 
