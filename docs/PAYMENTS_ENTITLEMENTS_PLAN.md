@@ -827,7 +827,7 @@ integrity-pinned by SHA-256).**
   tables; every new table needs explicit `REVOKE` plus minimal `GRANT`.
   Step 6 items not covered above are in 8.4.
 
-### 8.4 Remaining preview verification (A-E passed 23 Dec; F-H not started; each check needs approval)
+### 8.4 Remaining preview verification (A-F passed 23 Dec; G-H outstanding; each check needs approval)
 
 Scripts are in `C:\Users\abkus\archeloop-schema` (outside the repository),
 use the same endpoint, TLS and credential rules as the import runner, and
@@ -893,43 +893,184 @@ the service-role key itself is not used for verification.
   by the database itself on every application table; the earlier
   inconclusive result is closed and not investigated further.
 
-**Check F - procedure (prepared, NOT executed; needs approval).** Script
-`check-preview-auth-data-api.ps1` (outside the repository).
+**Check F - PASSED (23 Dec, run by the owner with approval).** Final
+script `check-preview-auth-data-api.ps1` (SHA-256 `897B1305…B86C979D1`,
+verified by the owner), pinned libraries `data-api-lib.ps1`
+(`BA527F0D…712E5488`, unchanged from check E) and `data-api-auth-lib.ps1`
+(`9BBA7575…1EEB888A`); offline tests 55/55 (synthetic credentials, mocked
+HTTP, no network). All outside the repository.
 
-1. *Accounts (owner, preview dashboard only)*: Authentication -> Users ->
-   Add user -> Create new user, with **Auto Confirm User** on (no email is
-   sent): `archeloop-synthetic-a@example.com` and
-   `archeloop-synthetic-b@example.com` (reserved domain, not deliverable).
-   Unique random passwords from a password manager, never reused, never
-   in files, chat or command lines. Confirm the project reference in the
-   dashboard URL is the preview before creating.
-2. *Expected permissions*: `authenticated` holds no table privileges, so
-   every Data API read or write on the 7 tables must fail with `42501`
-   (HTTP 403 for a signed-in role) **before** any RLS policy is evaluated.
-   All application data access goes through server routes with the
-   service role.
-3. *Script*: hidden prompts for the publishable key and each password;
-   refuses secret keys, non-synthetic addresses and tokens whose role is
-   not `authenticated`, whose issuer is not the preview, or whose email
-   does not match. Per account: sign in; `/auth/v1/user` returns only its
-   own id; GET (`limit=1`) and POST of an **empty array** (zero rows) to
-   each table must return `42501` for that table (7 tables x 2 operations = 14 table permission tests per account, 28
-   across both accounts);
-   sign out. A and B must have different ids. Prints only status, code and
-   verdict; key, passwords and tokens cleared in `finally`.
-4. *Cross-account isolation*: at the Data API layer it follows from step 2
-   (neither account can read any row, including the other's). Isolation of
-   **application data** (A cannot see B's reports, results, activations,
-   integrated visions or orders through `/api/*` routes) needs a preview
-   deployment (check G) and synthetic rows created through the app; it is a
-   later step with its own approval, and must not create paid orders.
-5. *Cleanup*: check F creates no rows. Delete both users in the preview
-   dashboard (Authentication -> Users -> Delete). Foreign keys: activations
-   and visions cascade, orders set null, reports **no action** - if later
-   app tests create reports, those rows must be removed first (separate
-   approval). Then re-run check A, which asserts zero users: that is the
-   cleanup proof. While the accounts exist, check A fails on the user count
-   by design.
+1. *Accounts*: created by the owner in the preview dashboard only, auto
+   confirmed, no email sent: `archeloop-synthetic-a@example.com`,
+   `archeloop-synthetic-b@example.com` (fixed in the script, never typed).
+2. *Procedure as executed*: hidden prompts for the publishable key and both
+   passwords. Per account: sign in (key in `apikey` only); the token is
+   validated before any use (role and audience `authenticated`, preview
+   issuer, expected synthetic email, user id, not expired - otherwise never
+   sent anywhere); identity lookup must return only its own id; GET
+   (`limit=1`) and zero-row POST (`[]` with `columns=id`, so never a
+   default-values row) on each table must return HTTP 403 + `42501` +
+   `permission denied for table <name>` (a `42501` with HTTP 401 would mean
+   the request ran as anonymous and fails); sign out (this session only).
+   Then the two ids must differ. Sanitised output only.
+3. *Result*: both sign-ins HTTP 200; each identity lookup returned its own
+   id; ids distinct; **14/14 table tests per account, 28/28 in total**
+   (HTTP 403, `42501`, table-specific message); both sign-outs HTTP 204;
+   key, passwords and tokens cleared.
+4. *Cleanup*: both accounts deleted in the preview dashboard (user list
+   empty); **check A re-run passed** (read-only; asserts zero users and
+   empty tables) - independent cleanup proof.
+5. *Limitations*: covers the **Data API only** - direct access with the
+   publishable key and a user token is refused by the database itself.
+   It does **not** test application-level cross-account isolation (server
+   routes use the service role, which bypasses RLS; isolation there depends
+   on each route's own `user.id` checks) - check G. Token signatures were
+   not verified locally (the server verifies them); response formats in the
+   offline tests follow the documented Supabase formats.
+
+**Preview permission totals (preview only - production is unchanged and
+still has the broad grants recorded in LAUNCH_READINESS):** direct SQL
+effective-privilege tests 84/84 (B); anonymous Data API 7/7 (E);
+authenticated Data API 28/28 (F); **combined 119/119**. Preview
+verification progress: **6 of 8 checks (A-F) passed; G (Vercel) and H
+(Stripe) outstanding.**
+
+### 8.5 Check G - Vercel environment isolation (prepared, NOT executed)
+
+Offline review of `release/payment-integrity` (`428c6c0`) on 23 Dec. Every
+step below needs separate approval; dashboard steps are done by the owner.
+Environment variables are necessary but **not sufficient**: isolation is
+only accepted after the database evidence in G5.
+
+**What the code reads** (release branch): `NEXT_PUBLIC_SUPABASE_URL`,
+`NEXT_PUBLIC_SUPABASE_ANON_KEY` (accepts the publishable key),
+`SUPABASE_SERVICE_ROLE_KEY` (server only), `NEXT_PUBLIC_SITE_URL`
+(checkout return URLs, webhook gate), `STRIPE_SECRET_KEY`,
+`STRIPE_WEBHOOK_SECRET`, `STRIPE_TEST_ORDERS_SUPABASE_URL`,
+`PAYMENTS_LEDGER`, `ADMIN_EMAILS`, `VERCEL_ENV` (set by Vercel).
+`NEXT_PUBLIC_*` values are compiled into the browser bundle at build time:
+a changed value needs a new deployment.
+
+**Findings to address before deploying the release branch to Preview:**
+
+1. **Existing preview deployments**: `release/payment-integrity`,
+   `phase1/payment-integrity` and `feature/google-ads-conversion-tracking`
+   are on GitHub. If Vercel builds every branch, preview deployments of
+   them may already exist with the current Preview-scoped values -
+   possibly **production** Supabase and Stripe credentials. G1 audits this
+   first; any such deployment is treated as connected to production and
+   not used.
+2. **Google Analytics is hard-coded** (`app/components/CookieConsent.tsx`,
+   property `G-D3WC89FT4W`): after consent it loads on every host,
+   including previews. No variable disables it. Until a separately
+   approved code change limits it to production hosts, testers must
+   **decline** the cookie banner and G5 confirms no requests to Google.
+3. **Test-order gate gap** (`lib/stripeWebhookMode.ts`): test-mode events
+   are processed when `VERCEL_ENV` is not production, the site is not a
+   production host and `STRIPE_TEST_ORDERS_SUPABASE_URL` equals
+   `NEXT_PUBLIC_SUPABASE_URL` - it does **not** refuse the production
+   Supabase project. If Preview inherited the production URL and someone
+   set the opt-in to it, test payments would write to production.
+   Recommended (code change, needs approval) before check H: refuse the
+   production project reference explicitly. Until then the opt-in stays
+   **unset** in G.
+4. **Admin access by email allowlist** (`ADMIN_EMAILS`): on a preview
+   project anyone able to create an account with a listed address would be
+   admin there. Keep `ADMIN_EMAILS` **unset** in Preview (admin page
+   unavailable); owner access design (plan 14.1) is separate work.
+5. **Preview sign-ups are open**: the publishable key is in the preview
+   bundle, so anyone with it can call preview Auth directly. Recommended
+   (Supabase setting, needs approval): disable new sign-ups on the preview
+   project; synthetic accounts are created in the dashboard. Sign-up UI
+   and confirmation emails are tested later with a test mail setup.
+6. **Payment tables absent on preview**: migration `_01` is not applied
+   (and needs the grant and `search_path` fixes first), so payment
+   processing must stay off in G: no Stripe variables, opt-in unset,
+   `PAYMENTS_LEDGER` unset (legacy mode). Checkout then fails cleanly and
+   creates nothing.
+
+The three mandatory payment blockers do not prevent a non-payment preview
+deployment for G, but they block check H's payment scenarios, any merge and
+production.
+
+**G1 - audit (owner, read-only, Vercel dashboard).** Project -> Settings ->
+Environment Variables: for every variable record its scopes (Production /
+Preview / Development, and any branch-specific Preview value) without
+revealing values. Any variable enabled for Preview that holds a production
+value is a finding. Deployments: list existing preview deployments per
+branch and note which environment values they were built with. Confirm
+Deployment Protection: **Vercel Authentication on** for previews. Nothing
+changed.
+
+**G2 - Preview variables (approval; owner, dashboard).** Branch-specific
+Preview values for `release/payment-integrity` only:
+
+| Variable | Preview value (release branch) | Production |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | `https://xnfbujsinkdresbrlete.supabase.co` | unchanged |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | preview publishable key | unchanged |
+| `SUPABASE_SERVICE_ROLE_KEY` | preview secret / service-role key, marked Sensitive | unchanged |
+| `NEXT_PUBLIC_SITE_URL` | the branch's stable alias, `https://<project>-git-release-payment-integrity-<team>.vercel.app` (exact value read from the deployment page) | unchanged |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | **unset** in G (test-mode values only in H) | unchanged |
+| `STRIPE_TEST_ORDERS_SUPABASE_URL` | **unset** in G; in H only the exact preview URL, after the gate fix | **never set** |
+| `PAYMENTS_LEDGER` | **unset** | unset |
+| `ADMIN_EMAILS` | **unset** | unchanged |
+
+Production-scoped variables are not edited. A variable shared between
+Production and Preview is split by removing the Preview scope from the
+shared entry (Production value and scope untouched) and adding the
+branch-specific Preview value. Generic (all-branch) Preview values must not
+contain production credentials either; remove them from Preview or replace
+them with preview values. No tracking variables, no GTM, no Google Ads.
+
+**G3 - preview Auth URLs (approval; owner, preview dashboard).**
+Authentication -> URL Configuration: Site URL = the stable alias; Redirect
+URLs = `https://<alias>/auth/confirm**` only (sign-up and password-reset
+links are built from the page origin). Production Auth settings untouched.
+With G2 finding 5, disable new sign-ups.
+
+**G4 - deploy (approval).** Trigger a preview deployment of
+`release/payment-integrity` (redeploy without build cache after the
+variable change). Never promote it to Production. Build passes.
+
+**G5 - isolation evidence (owner, approval).** Browser: with DevTools, all
+Supabase requests go to `xnfbujsinkdresbrlete.supabase.co`, none to the
+production reference; the production reference does not occur in the
+loaded scripts; no requests to Google after declining cookies. Server:
+sign in with a dashboard-created synthetic account (exists only in the
+preview, so a successful sign-in proves preview Auth); save one synthetic
+report through the app, then a read-only preview query (variant of check A,
+to be prepared) shows exactly that row for that synthetic user id - this
+proves the server writes to the preview with the preview service key
+(a production key would be rejected by the preview project). Production is
+not queried.
+
+**G6 - application-level cross-account isolation (approval; synthetic data
+only, no orders).** Accounts A and B (dashboard-created): A saves a report;
+A opens `/report/<id>`; B gets "not found" for A's id; signed out ->
+redirect to login; B's `/account` lists none of A's reports; A and B save
+integrated visions for the same journey and each sees only its own;
+pages gated on paid access (monthly review, progress, trigger history,
+integration) show no access for both (no orders); `/api/checkout` fails
+cleanly with no Stripe session and no order. Paid-path isolation needs
+Stripe test orders (check H). Each route's ownership check comes from the
+session user id (reviewed: reports, report page, integrated vision,
+activations); a known finding remains that integrated vision has no paid
+check.
+
+**G7 - cleanup and rollback.** Delete synthetic rows first (reports have
+no delete cascade) with a guarded, prepared statement limited to the
+synthetic user ids (approval), then delete the users in the dashboard, then
+re-run check A (zero users, empty tables). Events / feedback rows created
+during G are preview test data; the cleanup statement covers them by time
+window. Rollback: remove the branch-specific Preview values and the preview
+deployment; Production variables and deployments are never touched, so
+production needs no rollback.
+
+**Order**: G1 -> decisions on findings 2-5 -> G2 -> G3 -> G4 -> G5 ->
+G6 -> G7; check H (Stripe test mode, plan 8.4 row H) only after the gate
+fix, migration `_01` with its fixes on the preview, and webhook delivery
+through Vercel's protection bypass for automation.
 
 ## 9. Monitoring and reconciliation
 
