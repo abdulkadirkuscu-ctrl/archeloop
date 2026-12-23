@@ -426,9 +426,10 @@ No path updates or deletes order rows; the only update is the foreign key's
    historical rows (including the `SET NULL` on account deletion) and could
    never be validated. Triggers apply the strict rule to inserts only and a
    preservation rule to updates.
-5. **Existing NULLs**: rows are not changed. Before the migration, a
-   read-only count of NULL `status`, NULL `amount_due` and distinct
-   `product` / `status` values confirms what the update rule must tolerate.
+5. **Existing NULLs**: rows are not changed. Owner's read-only aggregate
+   (23 Dec): 0 NULL `status`, 0 NULL `amount_due`; statuses
+   `founding_access`, `paid`, `private_access`; products `bundle`,
+   `integration`, `report`. Repeat immediately before the migration.
 6. **Application validation**: the insert helper validates the same rules
    before writing (fail closed with an alert); tests cover each rejected
    case and the deletion path.
@@ -674,8 +675,8 @@ environment, so nothing else can supply a password or TLS mode):
 
 ```powershell
 $bin = "$env:LOCALAPPDATA\Programs\PostgreSQLClient\17.12"
-$dir = "$env:USERPROFILE\archeloop-schema"
-$noPass = "$dir\no-such-passfile"          # guarantees no password file is read
+$dir = "C:/Users/abkus/archeloop-schema"   # forward slashes: libpq treats a backslash in a connection string as an escape
+$noPass = "$dir/no-such-passfile"          # guarantees no password file is read
 function New-ConnString($pgHost, $pgUser, $ca) {
   "host=$pgHost port=5432 dbname=postgres user=$pgUser sslmode=verify-full sslrootcert=$ca passfile=$noPass connect_timeout=10"
 }
@@ -684,24 +685,41 @@ function New-ConnString($pgHost, $pgUser, $ca) {
 **Step 1 - credential-free TLS check (approval required; one per project).**
 
 ```powershell
-Remove-Item Env:PGPASSWORD, Env:PGPASSFILE, Env:PGSERVICE, Env:PGSERVICEFILE -ErrorAction SilentlyContinue
-& "$bin\psql.exe" -w (New-ConnString "<preview pooler host>" "postgres.xnfbujsinkdresbrlete" "$dir\preview-ca.crt") -c "select 1"
+Get-ChildItem Env: | Where-Object { $_.Name -like 'PG*' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+$emptyFile = "$dir/empty.sql"; Set-Content -Path $emptyFile -Value "" -NoNewline
+& "$bin\psql.exe" -w --no-psqlrc -d (New-ConnString "aws-1-eu-west-1.pooler.supabase.com" "postgres.xnfbujsinkdresbrlete" "$dir/preview-ca.crt") -f $emptyFile   # empty file: no SQL is sent even if a connection unexpectedly succeeds
 ```
 
 Expected: `fe_sendauth: no password supplied` (TLS verified, then no
 password offered). Any certificate or hostname error: stop. This proves
 the TLS chain only - **not** isolation, and it does not authorise export.
 
+**Result (23 Dec, run with approval)**: both certificate files are the
+same self-signed CA (`Supabase Root 2021 CA`, CA:TRUE, valid 2021-04-28 to
+2031-04-26, SHA-256 `80:70:25:AD:…:E6:CA:FA`). With `verify-full`, no
+`PG*` variables, a nonexistent `passfile`, `-w`, `--no-psqlrc`, an empty
+input file and a 10 s timeout, **production**
+(`aws-0-eu-west-1.pooler.supabase.com`, 34.241.16.247) and **preview**
+(`aws-1-eu-west-1.pooler.supabase.com`, 54.247.26.119) both returned
+`fe_sendauth: no password supplied` in about 1 s: certificate chain and
+host name verified, then authentication required; no session opened, no
+SQL sent. **This establishes only that each pooler presents a valid
+certificate for its host name. It does not establish authenticated
+database identity (which project a login reaches) or environment
+isolation**; those are checked separately after login (identity checks
+before export, empty-target guard before import, isolation checklist). A first attempt failed locally before any TLS handshake because
+backslashes in the certificate path were treated as escapes (fixed above).
+
 **Step 2 - production export, read-only (approval required).** Two
 schema-only dumps: one **with** privileges, for review only; one **without**
 privileges or ownership, for import.
 
 ```powershell
-$cs = New-ConnString "<production pooler host>" "postgres.<production-ref>" "$dir\prod-ca.crt"
+$cs = New-ConnString "aws-0-eu-west-1.pooler.supabase.com" "postgres.dkuizvfxrmjrrnyrragh" "$dir/prod-ca.crt"
 $env:PGPASSWORD = Read-Host -MaskInput "PRODUCTION database password"
 try {
-  & "$bin\pg_dump.exe" -d $cs --schema-only --schema=public --no-owner --no-publications --no-subscriptions --file "$dir\prod-schema-review.sql"
-  & "$bin\pg_dump.exe" -d $cs --schema-only --schema=public --no-owner --no-privileges --no-publications --no-subscriptions --file "$dir\prod-schema-import.sql"
+  & "$bin\pg_dump.exe" -d $cs --schema-only --schema=public --no-owner --no-publications --no-subscriptions --file "$dir/prod-schema-review.sql"
+  & "$bin\pg_dump.exe" -d $cs --schema-only --schema=public --no-owner --no-privileges --no-publications --no-subscriptions --file "$dir/prod-schema-import.sql"
 } finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
 ```
 
@@ -743,7 +761,7 @@ select (select count(*) from information_schema.tables where table_schema = 'pub
 ```
 
 ```powershell
-$cs = New-ConnString "<preview pooler host>" "postgres.xnfbujsinkdresbrlete" "$dir\preview-ca.crt"
+$cs = New-ConnString "aws-1-eu-west-1.pooler.supabase.com" "postgres.xnfbujsinkdresbrlete" "$dir/preview-ca.crt"
 $env:PGPASSWORD = Read-Host -MaskInput "PREVIEW database password"
 try {
   Push-Location $dir
