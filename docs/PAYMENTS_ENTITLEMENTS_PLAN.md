@@ -827,7 +827,7 @@ integrity-pinned by SHA-256).**
   tables; every new table needs explicit `REVOKE` plus minimal `GRANT`.
   Step 6 items not covered above are in 8.4.
 
-### 8.4 Remaining preview verification (A-D passed 23 Dec; E inconclusive; F-H not started; each check needs approval)
+### 8.4 Remaining preview verification (A-E passed 23 Dec; F-H not started; each check needs approval)
 
 Scripts are in `C:\Users\abkus\archeloop-schema` (outside the repository),
 use the same endpoint, TLS and credential rules as the import runner, and
@@ -885,6 +885,13 @@ the service-role key itself is not used for verification.
   43 offline tests pass (synthetic keys, mocked responses, local mock
   server only). **E stays inconclusive until a diagnostic re-run with a
   key copied from the preview dashboard shows `42501` for all 7 tables.**
+- **E PASSED (23 Dec, run by the owner)** with the diagnostic script
+  (SHA-256 `3290914A…958C71F9`, verified by the owner) and a publishable
+  key copied from the preview dashboard: all 7 application tables returned
+  HTTP 401 with PostgreSQL code `42501`, `Proxy-Status` `42501` and the
+  table-specific permission-denied message. The anonymous role is refused
+  by the database itself on every application table; the earlier
+  inconclusive result is closed and not investigated further.
 
 **Check F - procedure (prepared, NOT executed; needs approval).** Script
 `check-preview-auth-data-api.ps1` (outside the repository).
