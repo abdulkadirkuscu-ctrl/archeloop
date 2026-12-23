@@ -827,7 +827,7 @@ integrity-pinned by SHA-256).**
   tables; every new table needs explicit `REVOKE` plus minimal `GRANT`.
   Step 6 items not covered above are in 8.4.
 
-### 8.4 Remaining preview verification (A-D passed 23 Dec; E provisional; F-H not started; each check needs approval)
+### 8.4 Remaining preview verification (A-D passed 23 Dec; E inconclusive; F-H not started; each check needs approval)
 
 Scripts are in `C:\Users\abkus\archeloop-schema` (outside the repository),
 use the same endpoint, TLS and credential rules as the import runner, and
@@ -858,7 +858,7 @@ the service-role key itself is not used for verification.
   SHA-256 `D435CDF0…F875D24F` (kept outside the repository).
 - **D passed**: all 40 application statements identical to the import
   file; table grants exactly the approved `service_role` matrix.
-- **E provisional, not verified**: all 7 tables returned HTTP 401. The
+- **E first run, not verified**: all 7 tables returned HTTP 401. The
   script at that time treated any error status as a refusal and did not
   check the error code, so it did not distinguish PostgreSQL permission
   denied from a rejected key. (An earlier attempt with a wrongly formatted
@@ -867,7 +867,24 @@ the service-role key itself is not used for verification.
   <name>` and HTTP 401 (PostgREST's status for the anonymous role);
   reaching PostgreSQL also proves the key was accepted. A bare 401, a
   missing table or any other error is reported as inconclusive and fails.
-  **Re-run required** before E is marked verified.
+- **E strict re-run: INCONCLUSIVE** (23 Dec, run by the owner): all 7
+  tables returned HTTP 401 **without** code `42501`; the check stopped as
+  designed. Offline investigation: request construction correct (exact
+  preview URL; publishable key only in the `apikey` header, never as a
+  Bearer token; legacy anon JWTs handled separately). Response parsing
+  ruled out: PowerShell 7.7.1 reads 401 bodies correctly, tested against a
+  local mock server. Most likely cause: the API gateway rejected the key
+  before PostgreSQL (e.g. a publishable key of another project, which
+  cannot be detected offline because publishable keys are opaque, or an
+  incomplete paste) - not confirmed. Script revised: logic moved to a
+  pinned library; sanitised per-table diagnostics (status, body received,
+  valid JSON, media type, validated error code, `Proxy-Status` code,
+  `WWW-Authenticate` error token, fixed category: permission denied /
+  invalid API key / invalid JWT / missing table / network failure / not
+  refused / empty / malformed / unknown); pass rule unchanged and strict.
+  43 offline tests pass (synthetic keys, mocked responses, local mock
+  server only). **E stays inconclusive until a diagnostic re-run with a
+  key copied from the preview dashboard shows `42501` for all 7 tables.**
 
 **Check F - procedure (prepared, NOT executed; needs approval).** Script
 `check-preview-auth-data-api.ps1` (outside the repository).
@@ -889,7 +906,8 @@ the service-role key itself is not used for verification.
    not `authenticated`, whose issuer is not the preview, or whose email
    does not match. Per account: sign in; `/auth/v1/user` returns only its
    own id; GET (`limit=1`) and POST of an **empty array** (zero rows) to
-   each table must return `42501` for that table (28 checks per account);
+   each table must return `42501` for that table (7 tables x 2 operations = 14 table permission tests per account, 28
+   across both accounts);
    sign out. A and B must have different ids. Prints only status, code and
    verdict; key, passwords and tokens cleared in `finally`.
 4. *Cross-account isolation*: at the Data API layer it follows from step 2
